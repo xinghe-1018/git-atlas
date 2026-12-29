@@ -1,0 +1,461 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag, History as HistoryIcon,
+  RefreshCw, X, Copy, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
+} from 'lucide-react';
+import type { BranchInfo, CommitDetail, CommitFile, CommitSummary, LogResult, TagInfo, BlameLine } from '@shared/types';
+import { api, errorText, errorDetail } from '../api';
+import type { ViewProps } from '../view-types';
+import { layoutGraph, laneColor, type GraphRow } from '../lib/graph';
+import { GraphCell, GRAPH_ROW_H } from '../components/CommitGraph';
+import { DiffView } from '../components/DiffView';
+import { PromptModal } from '../components/PromptModal';
+import { Menu } from '../components/Menu';
+import { useToast } from '../components/Toast';
+import { useConfirm } from '../components/Confirm';
+import { Collapse, RefPill, CopyButton, StatAddDel, Spinner, EmptyState } from '../components/ui';
+import { relTime, fmtDate, fmtClock, fileBase, fileDir, statusLabel } from '../lib/format';
+
+const PAGE = 60;
+
+interface Filters { ref: string; search: string; author: string; path: string }
+const EMPTY_FILTERS: Filters = { ref: 'all', search: '', author: '', path: '' };
+
+export default function HistoryView({ repo, info, revision, refresh }: ViewProps) {
+  const toast = useToast();
+  const confirm = useConfirm();
+
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
+  const [showMore, setShowMore] = useState(false);
+  const [branches, setBranches] = useState<BranchInfo[]>([]);
+  const [tags, setTags] = useState<TagInfo[]>([]);
+
+  const [log, setLog] = useState<LogResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+
+  const [detail, setDetail] = useState<CommitDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [tab, setTab] = useState<'files' | 'blame'>('files');
+  const [fileSel, setFileSel] = useState<string | null>(null);
+  const [fileDiff, setFileDiff] = useState<{ path: string; unified: string; binary: boolean } | null>(null);
+  const [fileDiffLoading, setFileDiffLoading] = useState(false);
+
+  const [blamePath, setBlamePath] = useState('');
+  const [blame, setBlame] = useState<BlameLine[] | null>(null);
+  const [blameLoading, setBlameLoading] = useState(false);
+
+  const [prompt, setPrompt] = useState<null | { kind: 'branch' | 'tag'; sha: string }>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Load branch/tag options for the ref filter.
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.listBranches(repo), api.listTags(repo)])
+      .then(([b, t]) => { if (!cancelled) { setBranches(b.local); setTags(t.tags); } })
+      .catch(() => { /* non-fatal */ });
+    return () => { cancelled = true; };
+  }, [repo, revision]);
+
+  // Load the commit page whenever filters or repo state change.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api.log(repo, {
+      limit: PAGE,
+      ref: filters.ref === 'all' ? undefined : filters.ref,
+      search: filters.search || undefined,
+      author: filters.author || undefined,
+      path: filters.path || undefined,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setLog(res);
+        setSelectedSha((prev) => (prev && res.commits.some((c) => c.sha === prev) ? prev : (res.commits[0]?.sha ?? null)));
+      })
+      .catch((e) => { if (!cancelled) { setLog({ commits: [], hasMore: false, headSha: null }); toast.error('读取提交历史失败', errorDetail(e) || errorText(e)); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [repo, revision, filters, toast]);
+
+  const commits = log?.commits ?? [];
+  const graph = useMemo(() => layoutGraph(commits), [commits]);
+
+  const loadMore = async () => {
+    if (!log || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await api.log(repo, {
+        limit: PAGE,
+        skip: commits.length,
+        ref: filters.ref === 'all' ? undefined : filters.ref,
+        search: filters.search || undefined,
+        author: filters.author || undefined,
+        path: filters.path || undefined,
+      });
+      setLog({ commits: [...commits, ...res.commits], hasMore: res.hasMore, headSha: res.headSha });
+    } catch (e) {
+      toast.error('加载更多提交失败', errorDetail(e) || errorText(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // Load details of the selected commit.
+  useEffect(() => {
+    if (!selectedSha) { setDetail(null); return; }
+    let cancelled = false;
+    setDetailLoading(true);
+    setDetail(null);
+    api.commitDetail(repo, selectedSha)
+      .then((d) => {
+        if (cancelled) return;
+        setDetail(d);
+        setFileSel(null);
+        setFileDiff(null);
+        setBlame(null);
+        setBlamePath((prev) => {
+          if (prev && d.files.some((f) => f.path === prev) && !prev) return prev;
+          const first = d.files.find((f) => f.status !== 'D');
+          return first ? first.path : '';
+        });
+      })
+      .catch((e) => { if (!cancelled) { setDetail(null); toast.error('读取提交详情失败', errorDetail(e) || errorText(e)); } })
+      .finally(() => { if (!cancelled) setDetailLoading(false); });
+    return () => { cancelled = true; };
+  }, [repo, selectedSha, revision, toast]);
+
+  const applyDraft = () => setFilters({ ...draft, search: draft.search.trim(), author: draft.author.trim(), path: draft.path.trim() });
+  const resetFilters = () => { setDraft(EMPTY_FILTERS); setFilters(EMPTY_FILTERS); };
+  const activeFilterCount = (filters.search ? 1 : 0) + (filters.author ? 1 : 0) + (filters.path ? 1 : 0) + (filters.ref !== 'all' ? 1 : 0);
+
+  const openFileDiff = async (f: CommitFile) => {
+    if (!detail) return;
+    setFileSel(f.path);
+    setFileDiff(null);
+    setFileDiffLoading(true);
+    try {
+      const d = await api.fileDiff(repo, detail.sha, f.path);
+      setFileDiff(d);
+    } catch (e) {
+      toast.error('读取文件差异失败', errorDetail(e) || errorText(e));
+    } finally {
+      setFileDiffLoading(false);
+    }
+  };
+
+  const doBlame = async () => {
+    if (!blamePath.trim() || !selectedSha) return;
+    setBlameLoading(true);
+    setBlame(null);
+    try {
+      const res = await api.blame(repo, blamePath.trim(), selectedSha);
+      setBlame(res.lines);
+    } catch (e) {
+      toast.error('行级追溯失败', errorDetail(e) || errorText(e));
+    } finally {
+      setBlameLoading(false);
+    }
+  };
+
+  const runGitOp = async (fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>, okTitle: string, failTitle: string) => {
+    setBusy(true);
+    try {
+      const res = await fn();
+      if (res.conflicted) {
+        toast.info(okTitle + ' — 出现冲突', '请前往「冲突解决」处理冲突后继续。');
+      } else {
+        toast.success(okTitle, res.message || undefined);
+      }
+      refresh();
+    } catch (e) {
+      toast.error(failTitle, errorDetail(e) || errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doReset = async (mode: 'soft' | 'mixed' | 'hard') => {
+    if (!detail) return;
+    const label = mode === 'soft' ? '软重置（--soft）' : mode === 'mixed' ? '混合重置（--mixed）' : '硬重置（--hard）';
+    const ok = await confirm({
+      title: '重置当前分支到 ' + detail.shortSha,
+      message: mode === 'hard'
+        ? '将把当前分支移动到该提交，并丢弃工作区与暂存区的全部更改（' + label + '）。此操作不可撤销。'
+        : '将把当前分支移动到该提交，' + (mode === 'soft' ? '暂存区与工作区保持不变。' : '暂存区被清空，工作区更改保留。'),
+      confirmLabel: '执行' + label,
+      danger: mode === 'hard',
+    });
+    if (!ok) return;
+    await runGitOp(() => api.reset(repo, detail.sha, mode), '已重置到 ' + detail.shortSha + '（' + mode + '）', '重置失败');
+  };
+
+  const doRevert = async () => {
+    if (!detail) return;
+    const ok = await confirm({
+      title: '还原提交 ' + detail.shortSha,
+      message: '将创建一个新提交来反向撤销该提交的更改（git revert）。若与当前代码冲突，需要在冲突解决页处理。',
+      confirmLabel: '还原提交',
+    });
+    if (!ok) return;
+    await runGitOp(() => api.revert(repo, detail.sha), '已还原提交 ' + detail.shortSha, '还原失败');
+  };
+
+  const doCherryPick = async () => {
+    if (!detail) return;
+    const ok = await confirm({
+      title: '挑选提交 ' + detail.shortSha,
+      message: '将把该提交的更改应用到当前分支（git cherry-pick）。若与当前代码冲突，需要在冲突解决页处理。',
+      confirmLabel: '挑选到当前分支',
+    });
+    if (!ok) return;
+    await runGitOp(() => api.cherryPick(repo, detail.sha), '已挑选提交 ' + detail.shortSha, '挑选提交失败');
+  };
+
+  const submitPrompt = async (value: string) => {
+    if (!prompt) return;
+    const v = value.trim();
+    try {
+      if (prompt.kind === 'branch') {
+        const res = await api.createBranch(repo, { name: v, startPoint: prompt.sha, checkout: false });
+        toast.success('已创建分支 ' + v, res.message || undefined);
+      } else {
+        const res = await api.createTag(repo, { name: v, target: prompt.sha });
+        toast.success('已创建标签 ' + v, res.message || undefined);
+      }
+      setPrompt(null);
+      refresh();
+    } catch (e) {
+      toast.error(prompt.kind === 'branch' ? '创建分支失败' : '创建标签失败', errorDetail(e) || errorText(e));
+      throw e;
+    }
+  };
+
+  // Auto-init blame path when detail arrives or the selected commit changes.
+  useEffect(() => {
+    if (!detail) return;
+    if (!blamePath || !detail.files.some((f) => f.path === blamePath)) {
+      const first = detail.files.find((f) => f.status !== 'D');
+      setBlamePath(first ? first.path : '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail]);
+
+  const graphWidth = Math.max(60, graph.laneCount * 18 + 30);
+
+  return (
+    <div className="history">
+      <div className="hist-list card">
+        <div className="hist-filters">
+          <div className="hist-filters__row">
+            <div className="search-box" style={{ flex: 1, minWidth: 170 }}>
+              <Search size={14} />
+              <input className="input input--sm" placeholder="搜索提交信息…" value={draft.search}
+                onChange={(e) => setDraft((d) => ({ ...d, search: e.target.value }))}
+                onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="搜索提交信息" />
+            </div>
+            <div className="select-wrap" style={{ width: 150 }}>
+              <select className="select select--sm" value={draft.ref} onChange={(e) => { const ref = e.target.value; setDraft((d) => ({ ...d, ref })); setFilters((f) => ({ ...f, ref })); }} aria-label="按引用筛选">
+                <option value="all">所有引用</option>
+                {info.branch && <option value={info.branch}>当前分支 · {info.branch}</option>}
+                {branches.filter((b) => b.name !== info.branch).map((b) => <option key={b.name} value={b.name}>分支 · {b.name}</option>)}
+                {tags.map((t) => <option key={t.name} value={t.name}>标签 · {t.name}</option>)}
+              </select>
+            </div>
+            <button type="button" className="btn btn--sm btn--primary" onClick={applyDraft}><Search size={13} /> 查询</button>
+            {activeFilterCount > 0 && <button type="button" className="btn btn--sm btn--ghost" onClick={resetFilters} title="清空筛选"><X size={13} /> 清空</button>}
+            <button type="button" className={'btn btn--sm btn--ghost' + (showMore ? ' is-active' : '')} onClick={() => setShowMore((s) => !s)} title="更多筛选条件">
+              更多 <ChevronDown size={13} className={'chev' + (showMore ? ' is-open' : '')} />
+            </button>
+          </div>
+          <Collapse open={showMore}>
+            <div className="hist-filters__row hist-filters__more">
+              <input className="input input--sm" style={{ flex: 1 }} placeholder="作者（姓名或邮箱）" value={draft.author}
+                onChange={(e) => setDraft((d) => ({ ...d, author: e.target.value }))}
+                onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="按作者筛选" />
+              <input className="input input--sm input--mono" style={{ flex: 1 }} placeholder="文件路径（如 src/app.ts）" value={draft.path}
+                onChange={(e) => setDraft((d) => ({ ...d, path: e.target.value }))}
+                onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="按文件路径筛选" />
+            </div>
+          </Collapse>
+        </div>
+
+        <div className="hist-list__scroll">
+          {loading && commits.length === 0 ? (
+            <div className="center-load"><Spinner /> 读取提交历史…</div>
+          ) : commits.length === 0 ? (
+            <EmptyState icon={<GitCommitHorizontal size={22} />} title="没有符合条件的提交"
+              desc={info.isEmpty ? '这个仓库还没有任何提交。切到「工作台」创建第一个提交吧。' : '换个筛选条件再试试，或点击「清空」。'} />
+          ) : (
+            <div className="hist-graph">
+              {commits.map((c, i) => {
+                const row = graph.rows[i];
+                const prevDate = i > 0 ? commits[i - 1].date : null;
+                const showDate = c.date && (!prevDate || fmtDate(c.date) !== fmtDate(prevDate));
+                return (
+                  <div key={c.sha}>
+                    {showDate && <div className="hist-date-sep"><span>{fmtDate(c.date)}</span></div>}
+                    <div
+                      className={'hist-row' + (selectedSha === c.sha ? ' is-selected' : '')}
+                      style={{ minHeight: GRAPH_ROW_H }}
+                      onClick={() => setSelectedSha(c.sha)}
+                      role="button" tabIndex={0}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
+                    >
+                      <div className="hist-row__graph" style={{ width: graphWidth, flex: '0 0 ' + graphWidth + 'px' }}>
+                        <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === log?.headSha} selected={selectedSha === c.sha} />
+                      </div>
+                      <div className="hist-row__body">
+                        <div className="hist-row__top">
+                          <div className="hist-row__subject" title={c.subject}>
+                            {c.refs.length > 0 && <span className="hist-row__refs">{c.refs.map((r, j) => <RefPill key={j} r={r} />)}</span>}
+                            <span className="ellipsis">{c.subject}</span>
+                          </div>
+                        </div>
+                        <div className="hist-row__meta">
+                          <span className="hist-row__author" title={c.author.email}>{c.author.name}</span>
+                          <span className="hist-row__date" title={fmtDate(c.date) + ' ' + fmtClock(c.date)}>{relTime(c.date)}</span>
+                          <span className="sha">{c.shortSha}</span>
+                          {c.parents.length > 1 && <span className="badge badge--purple" title={'合并提交，父提交：' + c.parents.map((p) => p.slice(0, 7)).join(' + ')}><GitCommit size={10} /> 合并</span>}
+                          {selectedSha === c.sha && <span className="badge badge--muted badge-pop">已选中</span>}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <div className="hist-list__foot">
+          <span className="muted small">共 {commits.length} 条{log?.hasMore ? '（还有更多）' : ''}</span>
+          <span className="spacer" />
+          <button type="button" className="icon-btn icon-btn--sm" title="刷新历史" onClick={() => refresh()}><RefreshCw size={13} /></button>
+          {log?.hasMore && <button type="button" className="btn btn--sm" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore && <Spinner size={12} />} 加载更多</button>}
+        </div>
+      </div>
+
+      <section className="hist-detail card">
+        {!selectedSha ? (
+          <EmptyState icon={<GitCommit size={22} />} title="选择一个提交" desc="点击左侧任意提交，查看变更文件、完整差异、逐行追溯，或对它执行重置、还原、挑选等操作。" />
+        ) : detailLoading || !detail ? (
+          <div className="center-load"><Spinner /> 读取提交详情…</div>
+        ) : (
+          <div className="detail-wrap panel-enter" key={detail.sha}>
+            <div className="detail">
+              <div className="detail__subject">{detail.subject}</div>
+              {detail.body.trim() && <div className="detail__body">{detail.body.trim()}</div>}
+              {detail.refs.length > 0 && <div className="detail__refs">{detail.refs.map((r, j) => <RefPill key={j} r={r} />)}</div>}
+              <div className="detail__meta-grid">
+                <div className="detail__meta-item"><span className="k">提交</span><span className="v mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>{detail.sha}<CopyButton text={detail.sha} label="提交 SHA" /></span></div>
+                <div className="detail__meta-item"><span className="k">父提交</span><span className="v">{detail.parents.length === 0 ? '（根提交）' : detail.parents.map((p) => <span key={p} className="mono" style={{ marginRight: 8 }}>{p.slice(0, 7)}</span>)}</span></div>
+                <div className="detail__meta-item"><span className="k">作者</span><span className="v">{detail.author.name} <span className="muted">&lt;{detail.author.email}&gt;</span></span></div>
+                <div className="detail__meta-item"><span className="k">提交者</span><span className="v">{detail.committer.name} <span className="muted">&lt;{detail.committer.email}&gt;</span></span></div>
+                <div className="detail__meta-item"><span className="k">作者时间</span><span className="v">{fmtDate(detail.date)} {fmtClock(detail.date)}</span></div>
+                <div className="detail__meta-item"><span className="k">提交时间</span><span className="v">{fmtDate(detail.commitDate)} {fmtClock(detail.commitDate)}</span></div>
+              </div>
+              <div className="detail__stats">
+                <span>{detail.stats.filesChanged} 个文件</span>
+                <span className="stat-add">+{detail.stats.insertions}</span>
+                <span className="stat-del">-{detail.stats.deletions}</span>
+              </div>
+              <div className="detail__actions">
+                <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => setPrompt({ kind: 'branch', sha: detail.sha })}><GitBranch size={13} /> 新建分支</button>
+                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setPrompt({ kind: 'tag', sha: detail.sha })}><Tag size={13} /> 打标签</button>
+                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void doCherryPick()} title="把该提交的更改应用到当前分支"><Layers size={13} /> 挑选提交</button>
+                <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void doRevert()} title="新建一个反向提交来撤销该提交"><Undo2 size={13} /> 还原提交</button>
+                <Menu
+                  label="重置当前分支到该提交"
+                  trigger={<><RotateCcw size={13} /> 重置到这里</>}
+                  items={[
+                    { label: '软重置 --soft（保留暂存区与工作区）', icon: <RotateCcw size={13} />, onClick: () => void doReset('soft') },
+                    { label: '混合重置 --mixed（保留工作区）', icon: <RotateCcw size={13} />, onClick: () => void doReset('mixed') },
+                    'sep',
+                    { label: '硬重置 --hard（丢弃所有更改）', icon: <AlertTriangle size={13} />, danger: true, onClick: () => void doReset('hard') },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="detail-tabs">
+              <button type="button" className={'detail-tab' + (tab === 'files' ? ' is-active' : '')} onClick={() => setTab('files')}><FileText size={13} /> 变更文件 ({detail.files.length})</button>
+              <button type="button" className={'detail-tab' + (tab === 'blame' ? ' is-active' : '')} onClick={() => setTab('blame')}><ListTree size={13} /> 行级追溯 (Blame)</button>
+            </div>
+
+            <div className="detail__body">
+              {tab === 'files' && (
+                <div key="files" className="panel-enter">
+                  {detail.files.length === 0 ? (
+                    <EmptyState icon={<FileText size={20} />} title="没有文件变更" desc="这是一个空提交（例如合并提交或使用了 --allow-empty）。" />
+                  ) : (
+                    <div className="file-list">
+                      {detail.files.map((f) => (
+                        <button key={f.path} type="button" className={'file-item' + (fileSel === f.path ? ' is-active' : '')} onClick={() => void openFileDiff(f)} title={f.origPath ? f.origPath + ' → ' + f.path : f.path}>
+                          <span className={'status-code status-code--' + f.status}>{f.status}</span>
+                          <span className="file-item__path"><span className="file-item__name">{fileBase(f.path)}</span>{fileDir(f.path) && <span className="file-item__dir">{fileDir(f.path)}</span>}</span>
+                          {f.binary ? <span className="badge badge--purple">二进制</span> : <StatAddDel additions={f.additions} deletions={f.deletions} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {fileSel && (
+                    <div className="commit-file-diff">
+                      <div className="code-panel__head">
+                        <span className="mono ellipsis">{fileSel}</span>
+                        <span className="spacer" />
+                        <button type="button" className="icon-btn icon-btn--sm" title="关闭文件差异" onClick={() => { setFileSel(null); setFileDiff(null); }}><X size={13} /></button>
+                      </div>
+                      {fileDiffLoading ? <div className="center-load"><Spinner /> 正在读取文件差异…</div>
+                        : fileDiff ? <DiffView unified={fileDiff.unified} binary={fileDiff.binary} />
+                          : <div className="diff-empty">无法读取该文件的差异。</div>}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {tab === 'blame' && (
+                <div key="blame" className="blame-wrap panel-enter">
+                  <div className="inline-form" style={{ marginBottom: 10 }}>
+                    <input className="input input--sm input--mono" style={{ flex: 1, minWidth: 160 }} placeholder="文件路径" value={blamePath} onChange={(e) => setBlamePath(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void doBlame(); }} aria-label="追溯的文件路径" />
+                    <button type="button" className="btn btn--sm btn--primary" onClick={() => void doBlame()} disabled={blameLoading || !blamePath.trim()}>{blameLoading ? <Spinner size={12} /> : <Eye size={13} />} 追溯</button>
+                  </div>
+                  {blameLoading ? <div className="center-load"><Spinner /> 正在逐行追溯…</div>
+                    : !blame ? <div className="tool-note">输入文件路径并点击「追溯」，查看该提交状态下的每一行由哪个提交、哪位作者引入（git blame）。</div>
+                      : blame.length === 0 ? <div className="tool-note">该文件在此提交中为空，没有可追溯的行。</div>
+                        : (
+                          <div className="blame">
+                            {blame.map((l) => (
+                              <div key={l.line} className="blame__row">
+                                <span className="blame__no">{l.line}</span>
+                                <span className="blame__sha mono" title={l.sha + ' · ' + l.summary}>{l.shortSha}</span>
+                                <span className="blame__author" title={l.summary}>{l.author}</span>
+                                <span className="blame__date">{fmtDate(l.date)}</span>
+                                <span className="blame__text mono">{l.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {prompt && (
+        <PromptModal
+          title={prompt.kind === 'branch' ? '在提交 ' + prompt.sha.slice(0, 7) + ' 上创建分支' : '在提交 ' + prompt.sha.slice(0, 7) + ' 上创建标签'}
+          label={prompt.kind === 'branch' ? '分支名称' : '标签名称'}
+          placeholder={prompt.kind === 'branch' ? '例如 feature/login' : '例如 v1.0.0'}
+          confirmLabel={prompt.kind === 'branch' ? '创建分支' : '创建标签'}
+          hint={prompt.kind === 'branch' ? '新分支将指向该提交；不会自动切换过去。' : '将创建轻量标签（未设置说明时）。要创建附注标签请到「标签」页。'}
+          validate={(v) => (!v ? '名称不能为空' : /\s/.test(v) ? '名称不能包含空白字符' : null)}
+          onSubmit={submitPrompt}
+          onClose={() => setPrompt(null)}
+        />
+      )}
+    </div>
+  );
+}

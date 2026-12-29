@@ -1,0 +1,211 @@
+// GitAtlas shared types — used by both server and web.
+
+// ---------- repository ----------
+export interface UserIdentity { name: string; email: string }
+export interface RemoteInfo { name: string; fetchUrl: string; pushUrl: string }
+
+export interface OperationState {
+  type: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'am';
+  label: string;
+  detail?: string;
+  step?: number;
+  total?: number;
+}
+
+export interface RepoInfo {
+  path: string;
+  name: string;
+  gitDir: string;
+  branch: string | null;
+  detached: boolean;
+  headSha: string | null;
+  isEmpty: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  remotes: RemoteInfo[];
+  user: UserIdentity;
+  operation: OperationState | null;
+  bisectActive: boolean;
+  stashCount: number;
+  branchCount: number;
+  tagCount: number;
+  lastCommit: { sha: string; subject: string; date: string; author: string } | null;
+}
+
+export interface RecentRepo { path: string; name: string; lastOpened: number; exists?: boolean }
+
+export interface OpResult {
+  ok: boolean;
+  conflicted?: boolean;
+  output: string;
+  message?: string;
+}
+
+// ---------- working tree ----------
+export interface FileStatus {
+  path: string;
+  origPath?: string;
+  indexCode: string;    // '.', 'M', 'A', 'D', 'R', 'C', 'U', '?'
+  worktreeCode: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+}
+
+export interface WorktreeStatus {
+  repo: RepoInfo;
+  files: FileStatus[];
+  counts: { staged: number; unstaged: number; untracked: number; conflicted: number; total: number };
+  clean: boolean;
+}
+
+export interface DiffResult {
+  path: string;
+  origPath?: string;
+  staged: boolean;
+  untracked: boolean;
+  binary: boolean;
+  unified: string;
+  oldText: string | null;
+  newText: string | null;
+}
+
+// ---------- history ----------
+export interface RefLabel { name: string; type: 'branch' | 'remote' | 'tag' | 'head' | 'other'; isHead?: boolean }
+
+export interface CommitSummary {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  author: { name: string; email: string };
+  date: string;          // author date ISO
+  subject: string;
+  refs: RefLabel[];
+}
+
+export interface CommitFile {
+  path: string;
+  origPath?: string;
+  status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T' | '?';
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface CommitDetail extends CommitSummary {
+  body: string;
+  committer: { name: string; email: string };
+  commitDate: string;
+  stats: { filesChanged: number; insertions: number; deletions: number };
+  files: CommitFile[];
+  diff: string;
+}
+
+export interface LogQuery { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string }
+export interface LogResult { commits: CommitSummary[]; hasMore: boolean; headSha: string | null }
+
+// ---------- branches ----------
+export interface BranchInfo {
+  name: string;
+  fullName: string;
+  isRemote: boolean;
+  remote?: string;
+  sha: string;
+  shortSha: string;
+  current: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  gone?: boolean;
+  subject: string;
+  date: string;
+  author: string;
+}
+export interface BranchesResult { local: BranchInfo[]; remote: BranchInfo[]; current: string | null; detached: boolean; headSha: string | null }
+
+export interface CreateBranchInput { repo: string; name: string; startPoint?: string; checkout?: boolean }
+export interface CheckoutInput { repo: string; name: string }
+export interface DeleteBranchInput { repo: string; name: string; force?: boolean; remote?: boolean }
+export interface RenameBranchInput { repo: string; oldName: string; newName: string; force?: boolean }
+export interface MergeInput { repo: string; branch: string; noFf?: boolean; squash?: boolean; message?: string }
+export interface RebaseInput { repo: string; onto: string }
+export interface CherryPickInput { repo: string; sha: string; noCommit?: boolean }
+export interface ResetInput { repo: string; sha: string; mode: 'soft' | 'mixed' | 'hard' }
+export interface RevertInput { repo: string; sha: string; noCommit?: boolean }
+
+// ---------- remotes ----------
+export interface FetchInput { repo: string; remote?: string; prune?: boolean }
+export interface PullInput { repo: string; remote?: string; branch?: string; mode: 'ff-only' | 'merge' | 'rebase'; autostash?: boolean }
+export interface PushInput { repo: string; remote?: string; branch?: string; setUpstream?: boolean; forceWithLease?: boolean; tags?: boolean; delete?: boolean }
+export interface RemoteOpInput { repo: string; name: string }
+export interface RemoteUrlInput { repo: string; name: string; url: string; push?: boolean }
+
+// ---------- tags ----------
+export interface TagInfo {
+  name: string;
+  sha: string;
+  shortSha: string;
+  annotated: boolean;
+  message?: string;
+  tagger?: string;
+  date?: string;
+  subject?: string;
+}
+export interface TagCreateInput { repo: string; name: string; target?: string; message?: string; force?: boolean }
+export interface TagDeleteInput { repo: string; name: string; remoteName?: string }
+
+// ---------- stash ----------
+export interface StashEntry { index: number; ref: string; sha: string; message: string; branch: string | null; date: string }
+export interface StashPushInput { repo: string; message?: string; includeUntracked?: boolean; stagedOnly?: boolean }
+
+// ---------- reflog ----------
+export interface ReflogEntry { index: number; selector: string; sha: string; shortSha: string; action: string; message: string; date: string }
+
+// ---------- conflicts & operations ----------
+export interface ConflictFile { path: string }
+export interface ConflictFileContent {
+  path: string;
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  worktree: string | null;
+  binary: boolean;
+  hasBase: boolean;
+  hasOurs: boolean;
+  hasTheirs: boolean;
+}
+export interface ResolveConflictInput { repo: string; path: string; strategy: 'ours' | 'theirs' | 'both' | 'content'; content?: string }
+
+// ---------- advanced ----------
+export interface RebasePlanCommit { sha: string; shortSha: string; subject: string; body: string; author: string; date: string }
+export interface RebaseStep { action: 'pick' | 'reword' | 'squash' | 'fixup' | 'drop'; sha: string; message?: string }
+export interface RebaseInteractiveInput { repo: string; base: string; steps: RebaseStep[] }
+
+export interface WorktreeInfo { path: string; head: string; shortHead: string; branch: string | null; detached: boolean; bare: boolean; locked: boolean; prunable: boolean; isMain: boolean }
+
+export interface SubmoduleInfo { name: string; path: string; url: string; branch: string | null; configured: boolean; status: string; sha: string | null; describe: string }
+
+export interface BisectLogEntry { sha: string; shortSha: string; subject: string; kind: 'start' | 'good' | 'bad' | 'skip' | 'range' | 'other'; raw: string }
+export interface BisectState { active: boolean; currentSha?: string; currentSubject?: string; startSha?: string; log: BisectLogEntry[]; remaining?: number; steps?: { good: number; bad: number } }
+
+export interface BlameLine { line: number; sha: string; shortSha: string; author: string; date: string; summary: string; text: string }
+
+export interface JournalEntry { id: number; time: string; repo: string; command: string; mutating: boolean; exitCode: number; durationMs: number; stdout: string; stderr: string }
+
+export interface CleanPreview { files: string[]; dirs: string[] }
+
+export interface FsListResult {
+  path: string;
+  parent: string | null;
+  dirs: { name: string; path: string; isRepo: boolean }[];
+  isRepo: boolean;
+}
+
+export interface ApiError {
+  error: string;
+  detail?: string;
+  command?: string;
+  code?: string;
+}

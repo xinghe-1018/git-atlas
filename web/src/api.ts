@@ -1,0 +1,208 @@
+import type {
+  RepoInfo, RecentRepo, FsListResult, OpResult, WorktreeStatus, DiffResult, LogResult, CommitDetail,
+  BranchesResult, RemoteInfo, TagInfo, StashEntry, ReflogEntry, ConflictFile, ConflictFileContent,
+  OperationState, RebasePlanCommit, RebaseStep, WorktreeInfo, SubmoduleInfo, BisectState, CleanPreview,
+  JournalEntry, BlameLine, CreateBranchInput, MergeInput, PullInput, PushInput, StashPushInput,
+  ResolveConflictInput, ResetInput,
+} from '@shared/types';
+
+export class ApiError extends Error {
+  status: number;
+  detail?: string;
+  command?: string;
+  code?: string;
+  constructor(status: number, message: string, extra?: { detail?: string; command?: string; code?: string }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = extra?.detail;
+    this.command = extra?.command;
+    this.code = extra?.code;
+  }
+}
+
+type QueryValue = string | number | boolean | undefined | null;
+
+function qs(params: Record<string, QueryValue>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue;
+    sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? '?' + s : '';
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, '无法连接到 GitAtlas 服务，请确认后端已启动（默认 127.0.0.1:3210）');
+  }
+  if (!res.ok) {
+    let data: any = null;
+    try { data = await res.json(); } catch { /* ignore */ }
+    const msg = (data && typeof data.error === 'string' && data.error) || ('请求失败（HTTP ' + res.status + '）');
+    throw new ApiError(res.status, msg, {
+      detail: data?.detail,
+      command: data?.command,
+      code: data?.code,
+    });
+  }
+  return (await res.json()) as T;
+}
+
+function get<T>(url: string, params?: Record<string, QueryValue>): Promise<T> {
+  return request<T>('GET', url + (params ? qs(params) : ''));
+}
+function post<T>(url: string, body?: unknown): Promise<T> {
+  return request<T>('POST', url, body ?? {});
+}
+
+export const api = {
+  health: () => get<{ ok: boolean; name: string; version: string; hasWeb: boolean }>('/api/health'),
+
+  // ---- repos ----
+  listRepos: () => get<{ recent: RecentRepo[] }>('/api/repos'),
+  openRepo: (path: string) => post<{ repo: RepoInfo }>('/api/repos/open', { path }),
+  initRepo: (path: string, initialBranch?: string) =>
+    post<{ repo: RepoInfo }>('/api/repos/init', { path, initialBranch }),
+  cloneRepo: (url: string, path: string, branch?: string) =>
+    post<{ repo: RepoInfo }>('/api/repos/clone', { url, path, branch }),
+  removeRecent: (path: string) => post<{ ok: true }>('/api/repos/remove-recent', { path }),
+  fsList: (path?: string) => get<FsListResult>('/api/fs/list', { path }),
+  repoInfo: (repo: string) => get<RepoInfo>('/api/repo/info', { repo }),
+
+  // ---- worktree ----
+  worktreeStatus: (repo: string) => get<WorktreeStatus>('/api/worktree/status', { repo }),
+  worktreeDiff: (repo: string, path: string, staged: boolean) =>
+    get<DiffResult>('/api/worktree/diff', { repo, path, staged: staged ? 1 : 0 }),
+  stage: (repo: string, paths: string[]) => post<OpResult>('/api/worktree/stage', { repo, paths }),
+  unstage: (repo: string, paths: string[]) => post<OpResult>('/api/worktree/unstage', { repo, paths }),
+  discard: (repo: string, paths: string[]) => post<OpResult>('/api/worktree/discard', { repo, paths }),
+  stageHunk: (repo: string, path: string, hunkIndex: number, staged = false) =>
+    post<OpResult>('/api/worktree/stage-hunk', { repo, path, hunkIndex, staged }),
+  commit: (repo: string, input: { message: string; amend?: boolean; signoff?: boolean; allowEmpty?: boolean; noVerify?: boolean }) =>
+    post<{ sha: string; subject: string; output: string }>('/api/worktree/commit', { repo, ...input }),
+
+  // ---- history ----
+  log: (repo: string, params: { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string } = {}) =>
+    get<LogResult>('/api/history/log', { repo, ...params }),
+  commitDetail: (repo: string, sha: string) => get<CommitDetail>('/api/history/commit', { repo, sha }),
+  fileDiff: (repo: string, sha: string, path: string) =>
+    get<{ path: string; unified: string; binary: boolean }>('/api/history/file-diff', { repo, sha, path }),
+  blame: (repo: string, path: string, rev?: string) =>
+    get<{ lines: BlameLine[] }>('/api/history/blame', { repo, path, rev }),
+  fileHistory: (repo: string, path: string, limit = 50) =>
+    get<LogResult>('/api/history/file-history', { repo, path, limit }),
+
+  // ---- branches ----
+  listBranches: (repo: string) => get<BranchesResult>('/api/branches/list', { repo }),
+  createBranch: (repo: string, input: Omit<CreateBranchInput, 'repo'>) =>
+    post<OpResult>('/api/branches/create', { repo, ...input }),
+  checkoutBranch: (repo: string, name: string) => post<OpResult>('/api/branches/checkout', { repo, name }),
+  deleteBranch: (repo: string, name: string, opts: { force?: boolean; remote?: boolean } = {}) =>
+    post<OpResult>('/api/branches/delete', { repo, name, ...opts }),
+  renameBranch: (repo: string, oldName: string, newName: string, force?: boolean) =>
+    post<OpResult>('/api/branches/rename', { repo, oldName, newName, force }),
+  mergeBranch: (repo: string, input: Omit<MergeInput, 'repo'>) => post<OpResult>('/api/branches/merge', { repo, ...input }),
+  rebaseBranch: (repo: string, onto: string) => post<OpResult>('/api/branches/rebase', { repo, onto }),
+  cherryPick: (repo: string, sha: string, noCommit?: boolean) =>
+    post<OpResult>('/api/branches/cherry-pick', { repo, sha, noCommit }),
+  reset: (repo: string, sha: string, mode: ResetInput['mode']) =>
+    post<OpResult>('/api/branches/reset', { repo, sha, mode }),
+  revert: (repo: string, sha: string, noCommit?: boolean) =>
+    post<OpResult>('/api/branches/revert', { repo, sha, noCommit }),
+  opContinue: (repo: string) => post<OpResult>('/api/ops/continue', { repo }),
+  opAbort: (repo: string) => post<OpResult>('/api/ops/abort', { repo }),
+  opSkip: (repo: string) => post<OpResult>('/api/ops/skip', { repo }),
+
+  // ---- remotes ----
+  listRemotes: (repo: string) => get<{ remotes: RemoteInfo[] }>('/api/remotes/list', { repo }),
+  addRemote: (repo: string, name: string, url: string) => post<OpResult>('/api/remotes/add', { repo, name, url }),
+  removeRemote: (repo: string, name: string) => post<OpResult>('/api/remotes/remove', { repo, name }),
+  renameRemote: (repo: string, oldName: string, newName: string) =>
+    post<OpResult>('/api/remotes/rename', { repo, oldName, newName }),
+  setRemoteUrl: (repo: string, name: string, url: string, push?: boolean) =>
+    post<OpResult>('/api/remotes/set-url', { repo, name, url, push }),
+  fetchRemote: (repo: string, remote?: string, prune?: boolean) =>
+    post<OpResult>('/api/remotes/fetch', { repo, remote, prune }),
+  pull: (repo: string, input: Omit<PullInput, 'repo'>) => post<OpResult>('/api/remotes/pull', { repo, ...input }),
+  push: (repo: string, input: Omit<PushInput, 'repo'>) => post<OpResult>('/api/remotes/push', { repo, ...input }),
+
+  // ---- tags ----
+  listTags: (repo: string) => get<{ tags: TagInfo[] }>('/api/tags/list', { repo }),
+  createTag: (repo: string, input: { name: string; target?: string; message?: string; force?: boolean }) =>
+    post<OpResult>('/api/tags/create', { repo, ...input }),
+  deleteTag: (repo: string, name: string, remoteName?: string) =>
+    post<OpResult>('/api/tags/delete', { repo, name, remoteName }),
+  pushTag: (repo: string, remote: string, name?: string) =>
+    post<OpResult>('/api/tags/push', { repo, remote, name }),
+
+  // ---- stash ----
+  listStashes: (repo: string) => get<{ stashes: StashEntry[] }>('/api/stash/list', { repo }),
+  stashPush: (repo: string, input: Omit<StashPushInput, 'repo'>) => post<OpResult>('/api/stash/push', { repo, ...input }),
+  stashApply: (repo: string, index: number, pop?: boolean) => post<OpResult>('/api/stash/apply', { repo, index, pop }),
+  stashDrop: (repo: string, index: number) => post<OpResult>('/api/stash/drop', { repo, index }),
+  stashShow: (repo: string, index: number) => get<{ unified: string; binary: boolean }>('/api/stash/show', { repo, index }),
+
+  // ---- conflicts ----
+  listConflicts: (repo: string) =>
+    get<{ files: ConflictFile[]; operation: OperationState | null }>('/api/conflicts/list', { repo }),
+  conflictFile: (repo: string, path: string) => get<ConflictFileContent>('/api/conflicts/file', { repo, path }),
+  resolveConflict: (repo: string, input: Omit<ResolveConflictInput, 'repo'>) =>
+    post<OpResult>('/api/conflicts/resolve', { repo, ...input }),
+  markResolved: (repo: string, path: string) => post<OpResult>('/api/conflicts/mark-resolved', { repo, path }),
+
+  // ---- advanced ----
+  rebasePlan: (repo: string, base: string) => get<{ base: string; commits: RebasePlanCommit[] }>('/api/advanced/rebase-plan', { repo, base }),
+  rebaseInteractive: (repo: string, base: string, steps: RebaseStep[]) =>
+    post<OpResult>('/api/advanced/rebase-interactive', { repo, base, steps }),
+  worktrees: (repo: string) => get<{ worktrees: WorktreeInfo[] }>('/api/worktrees', { repo }),
+  addWorktree: (repo: string, input: { path: string; branch?: string; newBranch?: string; commitish?: string }) =>
+    post<OpResult>('/api/worktrees/add', { repo, ...input }),
+  removeWorktree: (repo: string, path: string, force?: boolean) =>
+    post<OpResult>('/api/worktrees/remove', { repo, path, force }),
+  pruneWorktrees: (repo: string) => post<OpResult>('/api/worktrees/prune', { repo }),
+  submodules: (repo: string) => get<{ submodules: SubmoduleInfo[] }>('/api/submodules', { repo }),
+  submoduleUpdate: (repo: string, input: { init?: boolean; recursive?: boolean; path?: string }) =>
+    post<OpResult>('/api/submodules/update', { repo, ...input }),
+  submoduleSync: (repo: string, recursive?: boolean) => post<OpResult>('/api/submodules/sync', { repo, recursive }),
+  submoduleAdd: (repo: string, url: string, path: string) => post<OpResult>('/api/submodules/add', { repo, url, path }),
+  bisect: (repo: string) => get<BisectState>('/api/bisect', { repo }),
+  bisectStart: (repo: string, bad?: string, good?: string[]) => post<OpResult>('/api/bisect/start', { repo, bad, good }),
+  bisectMark: (repo: string, term: 'good' | 'bad' | 'skip') => post<OpResult>('/api/bisect/mark', { repo, term }),
+  bisectReset: (repo: string) => post<OpResult>('/api/bisect/reset', { repo }),
+  cleanPreview: (repo: string) => get<CleanPreview>('/api/advanced/clean-preview', { repo }),
+  clean: (repo: string, includeIgnored?: boolean, paths?: string[]) =>
+    post<OpResult>('/api/advanced/clean', { repo, includeIgnored, paths }),
+  reflog: (repo: string, limit = 200) => get<{ entries: ReflogEntry[] }>('/api/reflog', { repo, limit }),
+
+  // ---- journal ----
+  journal: (repo?: string, limit = 200) => get<{ entries: JournalEntry[] }>('/api/journal', { repo, limit }),
+  clearJournal: () => request<{ ok: true }>('DELETE', '/api/journal'),
+};
+
+export function errorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.detail && err.detail !== err.message) return err.message + ' — ' + err.detail.split('\n').filter(Boolean)[0];
+    return err.message;
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+export function errorDetail(err: unknown): string | undefined {
+  if (err instanceof ApiError) {
+    const parts: string[] = [];
+    if (err.detail) parts.push(err.detail);
+    if (err.command) parts.push('$ ' + err.command);
+    return parts.length ? parts.join('\n') : undefined;
+  }
+  return undefined;
+}

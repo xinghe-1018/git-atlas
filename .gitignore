@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+.out/
+coverage/
+*.tsbuildinfo
+
+# 日志与本地环境
+*.log
+.env
+.env.*
+!.env.example
+
+# 操作系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

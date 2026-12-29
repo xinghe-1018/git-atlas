@@ -1,0 +1,291 @@
+import { git, runGit } from './exec.ts';
+import { HttpError, badRequest, firstLine } from '../errors.ts';
+import { requireString, safeRef } from './repo.ts';
+import { normalizeRelPath } from './worktree.ts';
+import type { BlameLine, CommitDetail, CommitFile, CommitSummary, LogResult, RefLabel } from '../../shared/types.ts';
+
+const FIELD = '\x00';
+const RECORD = '\x1e';
+const LOG_FORMAT = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%D%x1e';
+
+export function parseRefs(decor: string): RefLabel[] {
+  const out: RefLabel[] = [];
+  if (!decor) return out;
+  for (const raw of decor.split(', ')) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t === 'HEAD') { out.push({ name: 'HEAD', type: 'head', isHead: true }); continue; }
+    if (t.startsWith('HEAD -> ')) {
+      const target = t.slice('HEAD -> '.length).replace(/^refs\/heads\//, '');
+      out.push({ name: target, type: 'branch', isHead: true });
+      continue;
+    }
+    if (t.startsWith('tag: ')) {
+      const name = t.slice(5).replace(/^refs\/tags\//, '');
+      out.push({ name, type: 'tag' });
+      continue;
+    }
+    if (t.includes(' -> ')) {
+      const right = t.split(' -> ')[1].replace(/^refs\/remotes\//, '').replace(/^refs\/heads\//, '');
+      out.push({ name: right, type: right.includes('/') ? 'remote' : 'branch' });
+      continue;
+    }
+    if (t.startsWith('refs/heads/')) { out.push({ name: t.slice('refs/heads/'.length), type: 'branch' }); continue; }
+    if (t.startsWith('refs/remotes/')) { out.push({ name: t.slice('refs/remotes/'.length), type: 'remote' }); continue; }
+    if (t.startsWith('refs/tags/')) { out.push({ name: t.slice('refs/tags/'.length), type: 'tag' }); continue; }
+    if (t.startsWith('refs/')) { out.push({ name: t.slice(5), type: 'other' }); continue; }
+    out.push({ name: t, type: 'other' });
+  }
+  // de-dup
+  const seen = new Set<string>();
+  return out.filter((r) => { const k = r.type + ':' + r.name; if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+function parseLogRecords(stdout: string): CommitSummary[] {
+  const commits: CommitSummary[] = [];
+  for (const rawRecord of stdout.split(RECORD)) {
+    const rec = rawRecord.replace(/^\r?\n/, '');
+    if (!rec.trim()) continue;
+    const f = rec.split(FIELD);
+    if (f.length < 7) continue;
+    const sha = f[0].trim();
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
+    commits.push({
+      sha,
+      shortSha: sha.slice(0, 7),
+      parents: f[1].split(/\s+/).filter(Boolean),
+      author: { name: f[2], email: f[3] },
+      date: f[4],
+      subject: f[5],
+      refs: parseRefs(f[6]),
+    });
+  }
+  return commits;
+}
+
+export interface LogArgs { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string; follow?: boolean }
+
+export async function getLog(repo: string, q: LogArgs): Promise<LogResult> {
+  const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 1000);
+  const skip = Math.max(Number(q.skip) || 0, 0);
+  const args: string[] = ['log', '--date-order', '--no-color', '--decorate=full', `--max-count=${limit + 1}`, `--skip=${skip}`, LOG_FORMAT];
+  if (q.follow) args.push('--follow');
+  if (q.ref && q.ref.trim() && q.ref !== 'all') {
+    args.push(safeRef(q.ref, 'ref'));
+  } else {
+    args.push('--all');
+  }
+  if (q.search && q.search.trim()) {
+    args.push('--fixed-strings', '--regexp-ignore-case', `--grep=${q.search.trim()}`);
+  }
+  if (q.author && q.author.trim()) {
+    args.push(`--author=${q.author.trim()}`);
+  }
+  if (q.path && q.path.trim()) {
+    args.push('--', normalizeRelPath(q.path));
+  }
+  const r = await runGit(repo, args);
+  if (r.code !== 0) {
+    if (/does not have any commits|unknown revision|bad revision|ambiguous argument/i.test(r.stderr) && /does not have any commits/i.test(r.stderr)) {
+      return { commits: [], hasMore: false, headSha: null };
+    }
+    throw new HttpError(422, firstLine(r.stderr) || '读取提交历史失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+  }
+  const all = parseLogRecords(r.stdout);
+  const commits = all.slice(0, limit);
+  const headOut = await runGit(repo, ['rev-parse', '--verify', '-q', 'HEAD'], { silent: true });
+  const headSha = headOut.code === 0 ? headOut.stdout.trim() : null;
+  return { commits, hasMore: all.length > limit, headSha };
+}
+
+function diffTreeBaseArgs(sha: string, parents: string[]): string[] {
+  if (parents.length > 0) return [parents[0], sha];
+  return ['--root', sha];
+}
+
+async function getCommitMeta(repo: string, sha: string): Promise<CommitSummary & { body: string; committer: { name: string; email: string }; commitDate: string }> {
+  const fmt = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b%x00%D%x1e';
+  const r = await runGit(repo, ['show', '-s', '--no-color', '--decorate=full', fmt, sha]);
+  if (r.code !== 0) {
+    throw new HttpError(422, firstLine(r.stderr) || '读取提交失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+  }
+  const rec = r.stdout.split(RECORD)[0].replace(/^\r?\n/, '');
+  const f = rec.split(FIELD);
+  if (f.length < 11) throw new HttpError(422, '解析提交信息失败');
+  const actualSha = f[0].trim();
+  return {
+    sha: actualSha,
+    shortSha: actualSha.slice(0, 7),
+    parents: f[1].split(/\s+/).filter(Boolean),
+    author: { name: f[2], email: f[3] },
+    date: f[4],
+    committer: { name: f[5], email: f[6] },
+    commitDate: f[7],
+    subject: f[8],
+    body: f[9].replace(/\s+$/, ''),
+    refs: parseRefs(f[10]),
+  };
+}
+
+interface NameStatusEntry { status: CommitFile['status']; path: string; origPath?: string }
+
+function parseNameStatusZ(out: string): NameStatusEntry[] {
+  const tokens = out.split('\0');
+  const res: NameStatusEntry[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (!t) { i += 1; continue; }
+    const code = t[0] as CommitFile['status'];
+    if (code === 'R' || code === 'C') {
+      const oldPath = tokens[i + 1];
+      const newPath = tokens[i + 2];
+      if (oldPath !== undefined && newPath !== undefined) res.push({ status: code, path: newPath, origPath: oldPath });
+      i += 3;
+    } else {
+      const p = tokens[i + 1];
+      if (p !== undefined) res.push({ status: code, path: p });
+      i += 2;
+    }
+  }
+  return res;
+}
+
+function parseNumstatZ(out: string): Map<string, { additions: number; deletions: number; binary: boolean }> {
+  const map = new Map<string, { additions: number; deletions: number; binary: boolean }>();
+  const tokens = out.split('\0');
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (!t) { i += 1; continue; }
+    const parts = t.split('\t');
+    if (parts.length >= 3) {
+      const additions = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
+      const deletions = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
+      const binary = parts[0] === '-' && parts[1] === '-';
+      const p = parts.slice(2).join('\t');
+      if (p === '') {
+        const oldPath = tokens[i + 1];
+        const newPath = tokens[i + 2];
+        if (newPath !== undefined) map.set(newPath, { additions, deletions, binary });
+        i += 3;
+      } else {
+        map.set(p, { additions, deletions, binary });
+        i += 1;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return map;
+}
+
+export async function getCommitDetail(repo: string, rawSha: string): Promise<CommitDetail> {
+  const sha = safeRef(rawSha, 'sha');
+  const meta = await getCommitMeta(repo, sha);
+  const base = diffTreeBaseArgs(meta.sha, meta.parents);
+  const common = ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff'];
+  const [nsRes, numRes, patchRes] = await Promise.all([
+    runGit(repo, [...common, '--name-status', '-z', ...base]),
+    runGit(repo, [...common, '--numstat', '-z', ...base]),
+    runGit(repo, [...common, '--patch', ...base]),
+  ]);
+  let files: CommitFile[] = [];
+  if (nsRes.code === 0) {
+    const entries = parseNameStatusZ(nsRes.stdout);
+    const nums = parseNumstatZ(numRes.code === 0 ? numRes.stdout : '');
+    files = entries.map((e) => {
+      const n = nums.get(e.path);
+      return {
+        path: e.path,
+        origPath: e.origPath,
+        status: e.status,
+        additions: n?.additions ?? 0,
+        deletions: n?.deletions ?? 0,
+        binary: n?.binary ?? false,
+      };
+    });
+  }
+  const diff = patchRes.code === 0 ? patchRes.stdout : '';
+  return {
+    ...meta,
+    body: meta.body,
+    stats: {
+      filesChanged: files.length,
+      insertions: files.reduce((s, f) => s + f.additions, 0),
+      deletions: files.reduce((s, f) => s + f.deletions, 0),
+    },
+    files,
+    diff,
+  };
+}
+
+export async function getFileDiff(repo: string, rawSha: string, rawPath: string): Promise<{ path: string; unified: string; binary: boolean }> {
+  const sha = safeRef(rawSha, 'sha');
+  const rel = normalizeRelPath(requireString(rawPath, 'path'));
+  const meta = await getCommitMeta(repo, sha);
+  const base = diffTreeBaseArgs(meta.sha, meta.parents);
+  const r = await runGit(repo, ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff', '--patch', ...base, '--', rel]);
+  if (r.code !== 0) {
+    throw new HttpError(422, firstLine(r.stderr) || '读取文件 diff 失败', { detail: r.stderr.trim(), command: r.command });
+  }
+  const binary = /^Binary files |GIT binary patch/m.test(r.stdout);
+  return { path: rel, unified: r.stdout, binary };
+}
+
+export async function getBlame(repo: string, rawPath: string, rawRev?: string): Promise<{ lines: BlameLine[] }> {
+  const rel = normalizeRelPath(requireString(rawPath, 'path'));
+  const args = ['blame', '--line-porcelain'];
+  if (rawRev && rawRev.trim()) args.push(safeRef(rawRev, 'rev'));
+  args.push('--', rel);
+  const r = await runGit(repo, args);
+  if (r.code !== 0) {
+    throw new HttpError(422, firstLine(r.stderr) || '读取 blame 失败', { detail: r.stderr.trim(), command: r.command });
+  }
+  return { lines: parseBlame(r.stdout) };
+}
+
+export function parseBlame(out: string): BlameLine[] {
+  const lines: BlameLine[] = [];
+  const metaCache = new Map<string, { author: string; date: string; summary: string }>();
+  const rows = out.split(/\r?\n/);
+  let curSha = '';
+  let curLine = 0;
+  let curAuthor = '';
+  let curTime = 0;
+  let curSummary = '';
+  for (const row of rows) {
+    if (row === '') continue;
+    if (row.startsWith('\t')) {
+      const cache = metaCache.get(curSha);
+      const meta = cache || { author: curAuthor, date: curTime ? new Date(curTime * 1000).toISOString() : '', summary: curSummary };
+      if (!cache) metaCache.set(curSha, meta);
+      let author = meta.author;
+      if (/^0+$/.test(curSha)) author = author || '未提交';
+      lines.push({
+        line: curLine,
+        sha: curSha,
+        shortSha: curSha.slice(0, 7),
+        author,
+        date: meta.date,
+        summary: meta.summary,
+        text: row.slice(1),
+      });
+      continue;
+    }
+    const m = /^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(row);
+    if (m) {
+      curSha = m[1];
+      curLine = Number(m[2]);
+      curAuthor = '';
+      curTime = 0;
+      curSummary = '';
+      continue;
+    }
+    if (row.startsWith('author ')) curAuthor = row.slice('author '.length);
+    else if (row.startsWith('author-time ')) curTime = Number(row.slice('author-time '.length)) || 0;
+    else if (row.startsWith('summary ')) curSummary = row.slice('summary '.length);
+  }
+  return lines;
+}
+
