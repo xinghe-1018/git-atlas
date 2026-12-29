@@ -36,7 +36,7 @@ export function Modal(props: {
       ghost.style.pointerEvents = 'none';
       ghost.style.animation = 'none';
       ghost.style.opacity = '1';
-      ghost.style.backgroundColor = 'rgba(3, 7, 16, 0.66)';
+      ghost.style.backgroundColor = 'rgba(10, 7, 5, 0.66)';
       // Copy live control state into the clone (cloneNode only keeps attributes).
       const srcControls = el.querySelectorAll('input, textarea, select');
       const dstControls = ghost.querySelectorAll('input, textarea, select');

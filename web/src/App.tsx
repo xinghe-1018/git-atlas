@@ -214,9 +214,9 @@ function Shell() {
       <div className="boot-screen">
         <div className="boot-logo">
           <svg width="40" height="40" viewBox="0 0 32 32" fill="none">
-            <path d="M9 7v18M23 7v7a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
-            <circle cx="9" cy="7" r="3.4" fill="#fff" /><circle cx="23" cy="7" r="3.4" fill="#fff" />
-            <circle cx="9" cy="25" r="3.4" fill="#fff" /><circle cx="23" cy="19" r="3.4" fill="#fff" />
+            <path d="M9 7v18M23 7v7a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="var(--on-accent)" strokeWidth="2.4" strokeLinecap="round" />
+            <circle cx="9" cy="7" r="3.4" fill="var(--on-accent)" /><circle cx="23" cy="7" r="3.4" fill="var(--on-accent)" />
+            <circle cx="9" cy="25" r="3.4" fill="var(--on-accent)" /><circle cx="23" cy="19" r="3.4" fill="var(--on-accent)" />
           </svg>
         </div>
         <div className="boot-title">GitAtlas</div>
@@ -255,13 +255,13 @@ function Shell() {
           <svg className="brand__mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="ga-brand" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#22c55e" /><stop offset="1" stopColor="#0d9488" />
+                <stop stopColor="var(--accent-hi)" /><stop offset="1" stopColor="var(--accent-strong)" />
               </linearGradient>
             </defs>
             <rect width="32" height="32" rx="9" fill="url(#ga-brand)" />
-            <path d="M10 8v16M22 8v6a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
-            <circle cx="10" cy="8" r="2.8" fill="#fff" /><circle cx="22" cy="8" r="2.8" fill="#fff" />
-            <circle cx="10" cy="24" r="2.8" fill="#fff" /><circle cx="22" cy="14" r="2.8" fill="#fff" />
+            <path d="M10 8v16M22 8v6a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="var(--on-accent)" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="10" cy="8" r="2.8" fill="var(--on-accent)" /><circle cx="22" cy="8" r="2.8" fill="var(--on-accent)" />
+            <circle cx="10" cy="24" r="2.8" fill="var(--on-accent)" /><circle cx="22" cy="14" r="2.8" fill="var(--on-accent)" />
           </svg>
           <span className="brand__name">GitAtlas</span>
           <span className="brand__tag">BETA</span>

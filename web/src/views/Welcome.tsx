@@ -56,11 +56,11 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo) => vo
       <div className="welcome__hero">
         <div className="welcome__logo" aria-hidden="true">
           <svg width="34" height="34" viewBox="0 0 32 32" fill="none">
-            <path d="M9 7v18M23 7v7a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
-            <circle cx="9" cy="7" r="3.4" fill="#fff" />
-            <circle cx="23" cy="7" r="3.4" fill="#fff" />
-            <circle cx="9" cy="25" r="3.4" fill="#fff" />
-            <circle cx="23" cy="19" r="3.4" fill="#fff" />
+            <path d="M9 7v18M23 7v7a5 5 0 0 1-5 5h-4a5 5 0 0 0-5 5" stroke="var(--on-accent)" strokeWidth="2.4" strokeLinecap="round" />
+            <circle cx="9" cy="7" r="3.4" fill="var(--on-accent)" />
+            <circle cx="23" cy="7" r="3.4" fill="var(--on-accent)" />
+            <circle cx="9" cy="25" r="3.4" fill="var(--on-accent)" />
+            <circle cx="23" cy="19" r="3.4" fill="var(--on-accent)" />
           </svg>
         </div>
         <div className="welcome__title">GitAtlas</div>

@@ -14,6 +14,7 @@
 - 测试：core / ops / graph 共 22 项 `node:test` 用例；API 文档与桌面 / 移动端截图。
 
 ### Changed
+- 界面配色由 Atlas Dark（海军蓝 × 翠绿）整体换为 **Atlas Ember**：深色暖炭黑 `#100e0c` + 余烬橙 `#ff6a3a`，浅色暖纸 `#f7f2ea` + 焦橙 `#c94a18`；同步更新品牌 Logo、favicon、提交图泳道与全部语义色，硬编码旧色改为随主题 token 变化的 `color-mix()`。
 - 主题切换改为直接换色（移除 View Transition），144Hz 屏切换耗时从 70–97ms 降至 ≤7ms。
 - 提交历史引用徽章改为与标题同行 flex 排布，修复桌面与窄屏下的行重叠。
 - 修复 760px 以下侧栏媒体查询被 900px 规则覆盖导致的移动端布局挤压。

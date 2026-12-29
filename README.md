@@ -4,7 +4,7 @@
 
 ![提交历史与可视化提交图](docs/screenshots/history.png)
 
-GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调用系统 `git` 命令并把结果结构化，前端（React + Vite）用深色为主的 Atlas Dark 界面呈现。它不替代 Git，也不碰 `.git` 内部对象格式——所有操作都是真实执行的 Git 命令，并且每一次调用都会写入可审计的**操作日志**。
+GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调用系统 `git` 命令并把结果结构化，前端（React + Vite）用深色为主、暖炭黑 × 余烬橙的 Atlas Ember 界面呈现（另附暖纸浅色主题）。它不替代 Git，也不碰 `.git` 内部对象格式——所有操作都是真实执行的 Git 命令，并且每一次调用都会写入可审计的**操作日志**。
 
 ## 功能一览
 
@@ -25,7 +25,7 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 | 清理未跟踪 | `git clean -nd` 预览、执行清理（可选包含被忽略文件，带醒目危险提示与确认） |
 | 引用日志 | `git reflog` 列表；一键把 HEAD 硬重置到某条记录（带确认） |
 | 操作日志 | 记录 GitAtlas 执行过的每条 Git 命令、stdout / stderr、退出码、耗时；按仓库范围 / 仅写操作 / 关键词筛选；展开查看完整输出；清空日志 |
-| 界面 | 深色 / 浅色双主题；磨砂弹窗；危险操作二次确认；快捷键 `Ctrl+Enter` 提交；toast 结果反馈；统一动效节奏与移动端响应式布局（见下文） |
+| 界面 | Atlas Ember 深 / 浅双主题（暖炭黑 × 余烬橙 / 暖纸 × 焦橙）；磨砂弹窗；危险操作二次确认；快捷键 `Ctrl+Enter` 提交；toast 结果反馈；统一动效节奏与移动端响应式布局（见下文） |
 
 ## 快速开始
 
@@ -60,6 +60,12 @@ pnpm dev
 
 ![操作日志](docs/screenshots/journal.png)
 
+浅色主题（暖纸 × 焦橙）：
+
+| 提交历史 | 工作台 |
+| --- | --- |
+| ![浅色历史](docs/screenshots/light-history.png) | ![浅色工作台](docs/screenshots/light-working.png) |
+
 移动端（390×844，侧栏收起为抽屉；截图由 Headless Edge 在 2× DPR 下实测生成）：
 
 | 提交历史 | 抽屉导航 | 工作台 | 高级工具 |
@@ -71,6 +77,7 @@ pnpm dev
 - **统一的节奏令牌**：所有过渡共用 `styles.css` 顶部的 `--dur-1..4` 与一条主曲线 `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`，抽屉使用 `--ease-sheet`；动效只作用于 `transform` / `opacity` / 颜色等可被合成器加速的属性，按压反馈为 0.97 缩放，进入/离开有明确因果（菜单从触发器方向展开，面板从右侧轻推入）。
 - **按状态变化审查**：导航指示条、列表选中条、按钮 hover/active、输入框 focus ring、卡片进入、collapse 展开（`grid-template-rows` 补间）、弹窗与遮罩、toast、危险操作确认、操作横幅等，均有对应的进入、退出与进行中状态；长列表行（提交行、reflog 行）只在 hover 背景上做 120ms 过渡，不抢注意力。
 - **视图切换**：支持 View Transitions 的浏览器使用 `document.startViewTransition` 做 180ms 交叉淡入 + 8px 上移，并在切换时把内容区滚动复位到顶部；不支持时退化为普通切换。主题切换**不使用** View Transition（144Hz 屏实测每次 70–97ms 卡顿），改为直接换色 + 图标 240ms 旋入；实测换主题 avg 6.9ms / max 7ms，视图切换 avg 7.1ms / max 28ms（173 帧 rAF 采样，仅 1 帧 >20ms）。
+- **Atlas Ember 配色**：深色以暖炭黑 `#100e0c` 为底、余烬橙 `#ff6a3a` 为主强调色，浅色切换为暖纸 `#f7f2ea` + 焦橙 `#c94a18`；绿色只保留给 diff 新增，警告改用琥珀黄、危险改用玫红，提交图 8 条泳道统一为暖色系。半透明描边、光晕与选区一律用 `color-mix()` 绑定语义 token，换主题自动跟随，不再散落写死的旧主题色。
 - **浮层定位**：`Menu` 通过 Portal 渲染到 `document.body` 并 `position: fixed`，在 `useLayoutEffect` 中按触发器位置计算、空间不足时自动向上翻转、水平夹在视口内，解决了被卡片 `overflow: hidden` 裁剪的问题。
 - **减少动态**：`prefers-reduced-motion: reduce` 下禁用所有过渡/动画（全局 `transition-duration: 0.001ms`）、关闭 View Transitions（`documentElement.dataset.vtOk` 不再设置）、滚动立刻到位；实测导航仍正常、过渡耗时 ≈1e-06s。另对 `prefers-reduced-transparency` 关闭顶栏/侧栏/弹窗的毛玻璃。
 - **响应式**：`1100px` / `900px` / `760px` / `480px` 四档断点。`≤900px` 侧栏收窄；`≤760px` 侧栏变为可滑出的抽屉（带遮罩、点击导航后自动收起），工作台与提交历史改为上下堆叠、工具卡片与表单改为单列、顶栏精简。在 390×844 下实测 `innerWidth = scrollWidth = 390`、无横向溢出，工作台/历史/工具页均正常。
