@@ -109,7 +109,8 @@ git-atlas/
 │     ├─ styles.css        # 设计令牌、布局、通用组件样式
 │     └─ views.css         # 各视图专有样式
 ├─ tests/                  # node:test 测试：core / ops / graph
-└─ docs/API.md             # HTTP API 参考（实际路由以 server/routes/*.ts 为准）
+├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标
+└─ docs/                   # API 参考、体验升级大纲、基准基线与原始数据
 ```
 
 ## 设计与安全边界
@@ -134,6 +135,22 @@ pnpm test
 
 完整跑完约需 1.5 分钟（ops 测试会真实执行多次克隆、推送和 rebase）。
 
+## 基准与体验升级
+
+准备阶段已完成可重复的性能基准与改造前基线，详见 [体验升级大纲](docs/EXPERIENCE-UPGRADE.md) 与 [基准与改造前基线](docs/bench/BASELINE.md)：
+
+```bash
+pnpm bench:fixtures   # 首次生成夹具（E:/git-atlas-data/cache/git-atlas-bench；--force 重置）
+pnpm bench:api        # API 延迟 / 载荷 / git 进程数 → docs/bench/api-baseline.json
+pnpm bench:ui         # 无头 Edge：启动、10k diff、5k blame、刷新 → docs/bench/ui-baseline.json
+pnpm bench            # 依次运行 API 与 UI 基准
+```
+
+- API 基准跑两遍：独立服务测 5 次中位数延迟与响应体；另一个带 `GIT_TRACE2_EVENT` 的服务只统计每个请求实际启动的 git 进程数。
+- UI 基准用 CDP 驱动真实构建产物，记录等待、DOM 节点数、同源请求、longtask 与 git 进程数；大 diff / blame 走真实点击路径。
+- 当前基线中最突出的问题：启动 65 个 git 进程、刷新 67 个（`repo/info` / `worktree/status` 各重复两次）、提交详情 462KB 含未使用 diff、journal 300 条 635KB、10k 行 diff 50,970 个 DOM 节点、5k 行 blame 30,311 个 DOM 节点。
+- 基准脚本结束时会把临时夹具仓库从 3210 日常服务的“最近仓库”里移除，不影响现有工作区。
+
 ## 已知边界（未覆盖的 Git 能力）
 
 - 只做到 **hunk 级**暂存，不提供行级 / 交互式 `git add -p`。
@@ -148,3 +165,5 @@ pnpm test
 ## 文档
 
 - `docs/API.md`：后端 HTTP 接口说明；实际字段与路由以 `shared/types.ts`、`server/routes/*.ts` 为准（如 reflog 实际端点为 `GET /api/reflog`）。
+- `docs/EXPERIENCE-UPGRADE.md`：按 8 条体验原则与第一性原理制定的 P0 / P1 / P2 升级大纲、验收线与风险对策。
+- `docs/bench/BASELINE.md`：基准夹具、方法、改造前数据、与上一轮审查的差异说明及改造目标；原始数据在 `docs/bench/*-baseline.json`。

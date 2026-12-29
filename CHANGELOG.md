@@ -2,6 +2,14 @@
 
 所有值得记录的变更都会写在这里。格式参考 Keep a Changelog，版本号遵循 SemVer。
 
+## [Unreleased]
+
+### Added
+- 体验升级准备：`docs/EXPERIENCE-UPGRADE.md`（P0 / P1 / P2 大纲、8 条原则 × 状态矩阵验收、100× 定义与风险对策）。
+- 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
+- 改造前基线数据与说明：`docs/bench/BASELINE.md`、`api-baseline.json`、`ui-baseline.json`。
+- npm 脚本 `bench:fixtures` / `bench:api` / `bench:ui` / `bench`。
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

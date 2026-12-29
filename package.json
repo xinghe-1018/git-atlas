@@ -10,7 +10,11 @@
     "dev:web": "vite",
     "build": "vite build",
     "start": "node --import tsx server/index.ts",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "bench:fixtures": "node scripts/bench/fixtures.mjs",
+    "bench:api": "node scripts/bench/run-api.mjs",
+    "bench:ui": "node scripts/bench/run-ui.mjs",
+    "bench": "node scripts/bench/run-api.mjs && node scripts/bench/run-ui.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",
