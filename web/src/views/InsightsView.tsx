@@ -531,7 +531,7 @@ function NpmCard({ npm, error }: { npm: NpmInsights; error: string | null }) {
       )}
     >
       {!hasData ? (
-        <p className="ins-empty">{error || '暂无下载数据。'}</p>
+        <p className="ins-empty">{error || 'npm 尚未生成下载统计。'}</p>
       ) : (
         <div className="ins-npm">
           <div className="ins-npm__hero">

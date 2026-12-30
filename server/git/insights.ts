@@ -563,12 +563,17 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
 // ---------- npm downloads ----------
 
 const DEFAULT_NPM_API = 'https://api.npmjs.org';
+const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 const NPM_REQUEST_TIMEOUT_MS = 10_000;
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 const NPM_UNAVAILABLE = 'npm 下载量暂时取不到。';
 
 function npmApiBase(): string {
   return (process.env.GIT_ATLAS_NPM_API || DEFAULT_NPM_API).replace(/\/+$/, '');
+}
+
+function npmRegistryBase(): string {
+  return (process.env.GIT_ATLAS_NPM_REGISTRY || DEFAULT_NPM_REGISTRY).replace(/\/+$/, '');
 }
 
 export interface NpmManifest {
@@ -626,13 +631,139 @@ function emptyNpmInsights(manifest: NpmManifest): NpmInsights {
   };
 }
 
-async function fetchNpmInsights(repo: string, info: RepoInfo): Promise<{ npm: NpmInsights | null; error: string | null }> {
-  if (info.isEmpty || !info.headSha) return { npm: null, error: null };
-  const manifestR = await runGitLimited(repo, ['show', 'HEAD:package.json'], { silent: true, timeoutMs: 10_000 });
-  if (manifestR.code !== 0) return { npm: null, error: null };
-  const manifest = parseNpmManifest(manifestR.stdout);
-  if (!manifest) return { npm: null, error: null };
+/** 把 npm 仓库地址或 Git 远端地址归一成 host/owner/repo，用于确认候选包确实属于当前仓库。 */
+export function npmRepoIdentity(url: string | null | undefined): string | null {
+  if (!url) return null;
+  let value = url.trim();
+  if (!value) return null;
+  value = value.replace(/^git\+/i, '').replace(/#.*$/, '').trim();
+  const shorthandHosts: Record<string, string> = { github: 'github.com', gitlab: 'gitlab.com', bitbucket: 'bitbucket.org' };
+  const shorthand = /^(github|gitlab|bitbucket):([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(value);
+  if (shorthand) {
+    const host = shorthandHosts[shorthand[1].toLowerCase()];
+    return host ? `${host}/${shorthand[2].toLowerCase()}/${shorthand[3].toLowerCase()}` : null;
+  }
+  const scp = /^[^@/\s]+@([^:/\s]+):(.+)$/.exec(value);
+  if (scp) value = `https://${scp[1]}/${scp[2]}`;
+  let parsed: URL;
+  try { parsed = new URL(value); } catch { return null; }
+  if (!/^(https?|ssh|git):$/i.test(parsed.protocol)) return null;
+  let host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  // SSH 配置里常见 github.com-work 这类别名，归一成真实托管域名后再比较。
+  for (const known of ['github.com', 'gitlab.com', 'bitbucket.org']) {
+    if (host === known || host.startsWith(`${known}-`) || host.startsWith(`${known}.`)) { host = known; break; }
+  }
+  const parts = parsed.pathname.split('/').filter(Boolean).map((part) => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
+  if (parts.length < 2) return null;
+  const repo = parts[parts.length - 1].replace(/\.git$/i, '').toLowerCase();
+  const owner = parts[parts.length - 2].toLowerCase();
+  if (!host || !owner || !repo) return null;
+  return `${host}/${owner}/${repo}`;
+}
+
+export interface NpmRegistryLatest {
+  name: string;
+  version: string | null;
+  repositoryUrl: string | null;
+}
+
+/** 解析 npm registry 的 /{name}/latest 响应。 */
+export function parseNpmRegistryLatest(raw: unknown): NpmRegistryLatest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!name || name.length > 214 || !NPM_NAME_RE.test(name)) return null;
+  const version = typeof obj.version === 'string' && obj.version.trim() !== '' ? obj.version.trim() : null;
+  let repositoryUrl: string | null = null;
+  const repo = obj.repository;
+  if (typeof repo === 'string') repositoryUrl = repo;
+  else if (repo && typeof repo === 'object' && !Array.isArray(repo)) {
+    const url = (repo as Record<string, unknown>).url;
+    if (typeof url === 'string') repositoryUrl = url;
+  }
+  return { name, version, repositoryUrl };
+}
+
+async function fetchNpmRegistryLatest(name: string): Promise<{ kind: 'ok'; info: NpmRegistryLatest } | { kind: 'missing' } | { kind: 'error' }> {
+  let res: Response;
+  try {
+    res = await fetch(`${npmRegistryBase()}/${encodeURIComponent(name)}/latest`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': 'git-atlas' },
+      signal: AbortSignal.timeout(NPM_REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return { kind: 'error' };
+  }
+  if (res.status === 404) return { kind: 'missing' };
+  if (!res.ok) return { kind: 'error' };
+  let raw: unknown;
+  try { raw = await res.json(); } catch { return { kind: 'error' }; }
+  const info = parseNpmRegistryLatest(raw);
+  return info ? { kind: 'ok', info } : { kind: 'error' };
+}
+
+async function readHeadText(repo: string, filePath: string): Promise<string | null> {
+  const r = await runGitLimited(repo, ['show', `HEAD:${filePath}`], { silent: true, timeoutMs: 10_000 });
+  return r.code === 0 ? r.stdout : null;
+}
+
+function parseManifestId(raw: string | null): NpmManifest | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  if (!id || id.length > 214 || !NPM_NAME_RE.test(id)) return null;
+  const version = typeof obj.version === 'string' && obj.version.trim() !== '' ? obj.version.trim() : null;
+  return { name: id, version };
+}
+
+/** 没有可用 package.json 时，按 manifest.json 的 id、目录名和远端仓库名寻找 npm 包，并用 repository 字段核对归属。 */
+async function resolveFallbackNpmManifest(
+  repo: string,
+  info: RepoInfo,
+  remotesPromise?: Promise<{ name: string; url: string }[]>,
+): Promise<NpmManifest | null> {
+  const remotes = remotesPromise ? await remotesPromise : await remoteUrls(repo);
+  const localIds = new Set<string>();
+  for (const remote of remotes) {
+    const id = npmRepoIdentity(remote.url);
+    if (id) localIds.add(id);
+  }
+  if (localIds.size === 0) return null;
+  const candidates = new Map<string, string | null>();
+  const addCandidate = (name: string | null | undefined, version: string | null = null) => {
+    const clean = typeof name === 'string' ? name.trim() : '';
+    if (!clean || clean.length > 214 || !NPM_NAME_RE.test(clean)) return;
+    // npm 包名只能用小写；目录名或 manifest id 可能带大写，按小写查询。
+    const key = clean.toLowerCase();
+    if (!candidates.has(key)) candidates.set(key, version);
+  };
+  const manifest = parseManifestId(await readHeadText(repo, 'manifest.json'));
+  if (manifest) addCandidate(manifest.name, manifest.version);
+  addCandidate(info.name, null);
+  for (const remote of remotes) {
+    const id = npmRepoIdentity(remote.url);
+    if (id) addCandidate(id.split('/').pop() ?? null, null);
+  }
+  for (const [key, versionHint] of candidates) {
+    const reg = await fetchNpmRegistryLatest(key);
+    if (reg.kind !== 'ok') continue;
+    if (reg.info.name.toLowerCase() !== key) continue;
+    const repoId = npmRepoIdentity(reg.info.repositoryUrl);
+    if (!repoId || !localIds.has(repoId)) continue;
+    return { name: reg.info.name, version: reg.info.version || versionHint };
+  }
+  return null;
+}
+
+async function fetchNpmDownloads(manifest: NpmManifest, knownExists: boolean): Promise<{ npm: NpmInsights | null; error: string | null }> {
   const base = emptyNpmInsights(manifest);
+  const missingSinceNoData = () => (knownExists ? { npm: { ...base, version: manifest.version }, error: null } : { npm: null, error: null });
   let res: Response;
   try {
     res = await fetch(`${npmApiBase()}/downloads/range/last-month/${encodeURIComponent(manifest.name)}`, {
@@ -643,13 +774,23 @@ async function fetchNpmInsights(repo: string, info: RepoInfo): Promise<{ npm: Np
   } catch {
     return { npm: base, error: NPM_UNAVAILABLE };
   }
-  // package.json 声明了包名但 npm 上还没有这个包：视为没有 npm 包，不展示卡片。
-  if (res.status === 404) return { npm: null, error: null };
+  if (res.status === 404) {
+    if (knownExists) return { npm: base, error: null };
+    // package.json 声明了包名，但 downloads 接口可能还没有生成统计：再查 registry 区分“尚未生成”与“没有这个包”。
+    const reg = await fetchNpmRegistryLatest(manifest.name);
+    if (reg.kind === 'ok' && reg.info.name.toLowerCase() === manifest.name.toLowerCase()) {
+      return { npm: { ...base, version: manifest.version || reg.info.version }, error: null };
+    }
+    if (reg.kind === 'missing') return missingSinceNoData();
+    return reg.kind === 'error' ? { npm: base, error: NPM_UNAVAILABLE } : missingSinceNoData();
+  }
   if (!res.ok) return { npm: base, error: NPM_UNAVAILABLE };
   let raw: unknown;
   try { raw = await res.json(); } catch { return { npm: base, error: NPM_UNAVAILABLE }; }
   const range = parseNpmRange(raw);
-  if (!range || range.daily.length === 0) return { npm: base, error: NPM_UNAVAILABLE };
+  if (!range) return { npm: base, error: NPM_UNAVAILABLE };
+  // 包已存在但还没有任何下载记录：保留卡片，显示“暂无下载数据”，不当成接口错误。
+  if (range.daily.length === 0) return { npm: base, error: null };
   const daily = range.daily;
   const sum = (items: NpmDailyDownloads[]) => items.reduce((n, d) => n + d.downloads, 0);
   return {
@@ -666,12 +807,28 @@ async function fetchNpmInsights(repo: string, info: RepoInfo): Promise<{ npm: Np
   };
 }
 
+async function fetchNpmInsights(
+  repo: string,
+  info: RepoInfo,
+  remotesPromise?: Promise<{ name: string; url: string }[]>,
+): Promise<{ npm: NpmInsights | null; error: string | null }> {
+  if (info.isEmpty || !info.headSha) return { npm: null, error: null };
+  const pkgRaw = await readHeadText(repo, 'package.json');
+  const rootManifest = pkgRaw !== null ? parseNpmManifest(pkgRaw) : null;
+  if (rootManifest) return fetchNpmDownloads(rootManifest, false);
+  // 根 package.json 缺失、private 或无效：尝试 manifest.json 的 id 与仓库名，且必须通过 npm repository 归属校验。
+  const fallback = await resolveFallbackNpmManifest(repo, info, remotesPromise);
+  if (!fallback) return { npm: null, error: null };
+  return fetchNpmDownloads(fallback, true);
+}
+
 // ---------- public API ----------
 
 async function buildInsights(repoPath: string): Promise<RepoInsights> {
   const info = await repoInfo(repoPath);
-  const npmTask = fetchNpmInsights(repoPath, info).catch(() => ({ npm: null, error: null as string | null }));
-  const [local, remotes, npmResult] = await Promise.all([computeLocalInsights(repoPath, info), remoteUrls(repoPath), npmTask]);
+  const remotesTask = remoteUrls(repoPath);
+  const npmTask = fetchNpmInsights(repoPath, info, remotesTask).catch(() => ({ npm: null, error: null as string | null }));
+  const [local, remotes, npmResult] = await Promise.all([computeLocalInsights(repoPath, info), remotesTask, npmTask]);
   const ghRemote = pickGithubRemote(remotes);
   let github: GithubInsights | null = null;
   let githubError: string | null = null;

@@ -15,7 +15,7 @@ process.env.GIT_AUTHOR_EMAIL = 'atlas@example.com';
 process.env.GIT_COMMITTER_NAME = 'Atlas Test';
 process.env.GIT_COMMITTER_EMAIL = 'atlas@example.com';
 
-const { parseGithubRemote, parseLocalWeeklyLog, parseNpmManifest, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
+const { parseGithubRemote, parseLocalWeeklyLog, parseNpmManifest, parseNpmRegistryLatest, npmRepoIdentity, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
 const { writeGithubAuth, clearGithubAuth } = await import('../server/git/github-auth.ts');
 const { registerGithubRoutes } = await import('../server/routes/github.ts');
 const { rememberRepo } = await import('../server/git/repo.ts');
@@ -25,13 +25,15 @@ const apiState = {
   failRepo: false, failLanguages: false, delayMs: 0,
   repoCalls: 0, openIssuesCalls: 0, activeApi: 0, maxActiveApi: 0,
 };
-const npmState = { calls: 0, fail: false, missing: false, days: 30, lastPackage: '' };
+const npmState = { calls: 0, fail: false, missing: false, missingNames: new Set<string>(), days: 30, lastPackage: '' };
+const registryState = { calls: 0, packages: new Map<string, { version?: string; repository?: string | { url?: string } }>() };
 
 after(() => {
   apiServer?.close();
   clearGithubAuth();
   delete process.env.GIT_ATLAS_GITHUB_API;
   delete process.env.GIT_ATLAS_NPM_API;
+  delete process.env.GIT_ATLAS_NPM_REGISTRY;
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
@@ -71,6 +73,12 @@ function addPackageJson(dir: string, pkg: Record<string, unknown>): void {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n', 'utf8');
   gitSync(dir, ['add', '-A']);
   gitSync(dir, ['commit', '-m', 'chore: add package.json']);
+}
+
+function addManifestJson(dir: string, manifest: Record<string, unknown>): void {
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  gitSync(dir, ['add', '-A']);
+  gitSync(dir, ['commit', '-m', 'chore: add manifest.json']);
 }
 
 async function startMockApi(): Promise<void> {
@@ -148,7 +156,7 @@ async function startMockApi(): Promise<void> {
     const pkg = String(req.params.pkg ?? '');
     npmState.lastPackage = pkg;
     if (npmState.fail) { res.status(500).json({ error: 'boom' }); return; }
-    if (npmState.missing || pkg === 'not-published-yet') { res.status(404).json({ error: `package ${pkg} not found` }); return; }
+    if (npmState.missing || npmState.missingNames.has(pkg) || pkg === 'not-published-yet') { res.status(404).json({ error: `package ${pkg} not found` }); return; }
     const end = new Date(Date.UTC(2026, 5, 29));
     const downloads: { day: string; downloads: number }[] = [];
     for (let i = npmState.days - 1; i >= 0; i -= 1) {
@@ -156,6 +164,13 @@ async function startMockApi(): Promise<void> {
       downloads.push({ day: d.toISOString().slice(0, 10), downloads: (npmState.days - i) * 10 });
     }
     res.json({ start: downloads[0].day, end: downloads[downloads.length - 1].day, package: pkg, downloads });
+  });
+  app.get('/registry/:pkg/latest', (req, res) => {
+    registryState.calls += 1;
+    const pkg = String(req.params.pkg ?? '').toLowerCase();
+    const meta = registryState.packages.get(pkg);
+    if (!meta) { res.status(404).json({ error: 'Not found' }); return; }
+    res.json({ name: pkg, version: meta.version || '1.0.0', repository: meta.repository });
   });
   await new Promise<void>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve());
@@ -165,6 +180,7 @@ async function startMockApi(): Promise<void> {
   if (!addr || typeof addr === 'string') throw new Error('no port');
   process.env.GIT_ATLAS_GITHUB_API = `http://127.0.0.1:${addr.port}`;
   process.env.GIT_ATLAS_NPM_API = `http://127.0.0.1:${addr.port}`;
+  process.env.GIT_ATLAS_NPM_REGISTRY = `http://127.0.0.1:${addr.port}/registry`;
 }
 
 test('parseGithubRemote 识别常见 GitHub 远端写法', () => {
@@ -484,4 +500,126 @@ test('getRepoInsights：npm 接口失败时保留包信息并记录 npmError 与
   } finally {
     npmState.fail = false;
   }
+});
+
+test('parseNpmRegistryLatest 与 npmRepoIdentity 识别 registry 元数据和仓库归属', () => {
+  const info = parseNpmRegistryLatest({ name: 'kb-workbench', version: '1.0.35', repository: { url: 'git+https://github.com/xinghe-1018/kb-workbench.git' } });
+  assert.equal(info?.name, 'kb-workbench');
+  assert.equal(info?.version, '1.0.35');
+  assert.equal(info?.repositoryUrl, 'git+https://github.com/xinghe-1018/kb-workbench.git');
+  assert.equal(parseNpmRegistryLatest({ name: '@scope/pkg', version: '2.0.0', repository: 'https://github.com/a/b' })?.repositoryUrl, 'https://github.com/a/b');
+  assert.equal(parseNpmRegistryLatest({ name: '.hidden' }), null);
+  assert.equal(parseNpmRegistryLatest(null), null);
+  assert.equal(npmRepoIdentity('git+https://github.com/xinghe-1018/kb-workbench.git'), 'github.com/xinghe-1018/kb-workbench');
+  assert.equal(npmRepoIdentity('git@github.com:Octo/Hello.git'), 'github.com/octo/hello');
+  assert.equal(npmRepoIdentity('git@github.com-new:Octo/Hello.git'), 'github.com/octo/hello');
+  assert.equal(npmRepoIdentity('git+ssh://git@github.com/octo/hello.git'), 'github.com/octo/hello');
+  assert.equal(npmRepoIdentity('github:octo/hello'), 'github.com/octo/hello');
+  assert.equal(npmRepoIdentity('https://gitlab.com/group/sub/proj.git'), 'gitlab.com/sub/proj');
+  assert.equal(npmRepoIdentity(''), null);
+  assert.equal(npmRepoIdentity('not a url'), null);
+});
+
+test('getRepoInsights：没有 package.json 时按 manifest.json 的 id 关联 npm 包', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.missingNames.clear();
+  registryState.packages.clear();
+  npmState.calls = 0;
+  registryState.calls = 0;
+  registryState.packages.set('kb-workbench', { version: '1.0.35', repository: { url: 'git+https://github.com/xinghe-1018/kb-workbench.git' } });
+  const repo = makeRepo('https://github.com/xinghe-1018/kb-workbench.git');
+  addManifestJson(repo, { id: 'kb-workbench', version: '1.0.35', minAppVersion: '1.0.0' });
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(registryState.calls, 1);
+  assert.equal(npmState.calls, 1);
+  assert.equal(data.npm?.packageName, 'kb-workbench');
+  assert.equal(data.npm?.version, '1.0.35');
+  assert.equal(data.npm?.lastWeek, 1890);
+  assert.equal(data.npmError, null);
+});
+
+test('getRepoInsights：同名 npm 包的 repository 不属于本仓库时不展示，也不请求下载量', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.missingNames.clear();
+  registryState.packages.clear();
+  registryState.packages.set('wmd', { version: '0.2.11' });
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  addManifestJson(repo, { id: 'wmd', version: '0.2.11' });
+  npmState.calls = 0;
+  const noRepoField = await getRepoInsights(repo, { fresh: true });
+  assert.equal(noRepoField.npm, null);
+  assert.equal(noRepoField.npmError, null);
+  assert.equal(npmState.calls, 0);
+  const otherRepo = makeRepo('https://github.com/octo/hello.git');
+  const dirName = path.basename(otherRepo);
+  registryState.packages.set(dirName, { version: '1.0.0', repository: { url: 'https://github.com/someone/else.git' } });
+  npmState.calls = 0;
+  const mismatch = await getRepoInsights(otherRepo, { fresh: true });
+  assert.equal(mismatch.npm, null);
+  assert.equal(mismatch.npmError, null);
+  assert.equal(npmState.calls, 0);
+});
+
+test('getRepoInsights：没有 package.json 时按仓库名并在 repository 匹配后读取下载量', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.missingNames.clear();
+  registryState.packages.clear();
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  const dirName = path.basename(repo).toLowerCase();
+  registryState.packages.set(dirName, { version: '1.4.0', repository: { url: 'git+https://github.com/octo/hello.git' } });
+  npmState.calls = 0;
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.equal(data.npm?.packageName, dirName);
+  assert.equal(data.npm?.version, '1.4.0');
+  assert.equal(data.npm?.lastWeek, 1890);
+  assert.equal(data.npmError, null);
+});
+
+test('getRepoInsights：package.json 的包已发布但下载统计还没生成时保留卡片', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.missingNames.clear();
+  npmState.missingNames.add('fresh-pkg');
+  registryState.packages.clear();
+  registryState.packages.set('fresh-pkg', { version: '1.0.0', repository: { url: 'https://github.com/octo/hello.git' } });
+  const repo = makeRepo('');
+  addPackageJson(repo, { name: 'fresh-pkg', version: '1.0.0' });
+  npmState.calls = 0;
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.ok(data.npm);
+  assert.equal(data.npm?.packageName, 'fresh-pkg');
+  assert.equal(data.npm?.version, '1.0.0');
+  assert.deepEqual(data.npm?.daily, []);
+  assert.equal(data.npm?.lastWeek, null);
+  assert.equal(data.npmError, null);
+  assert.equal(data.warnings.length, 0);
+});
+
+test('getRepoInsights：回退识别到的 npm 包没有下载统计时仍展示包名', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.missingNames.clear();
+  npmState.missingNames.add('kb-workbench');
+  registryState.packages.clear();
+  registryState.packages.set('kb-workbench', { version: '1.0.35', repository: { url: 'git+https://github.com/xinghe-1018/kb-workbench.git' } });
+  const repo = makeRepo('https://github.com/xinghe-1018/kb-workbench.git');
+  addManifestJson(repo, { id: 'kb-workbench', version: '1.0.35' });
+  npmState.calls = 0;
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.ok(data.npm);
+  assert.equal(data.npm?.packageName, 'kb-workbench');
+  assert.equal(data.npm?.version, '1.0.35');
+  assert.deepEqual(data.npm?.daily, []);
+  assert.equal(data.npmError, null);
 });
