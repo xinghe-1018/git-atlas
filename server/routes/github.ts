@@ -2,6 +2,8 @@ import type express from 'express';
 import {
   getGithubStatus, importGithubRepo, listGithubRepos, loginGithub, logoutGithub,
 } from '../git/github.ts';
+import { getRepoInsights } from '../git/insights.ts';
+import { requireRepo } from '../git/repo.ts';
 
 /** GitHub 登录、列出我的仓库、直接导入（克隆）仓库。 */
 export function registerGithubRoutes(app: express.Express): void {
@@ -29,5 +31,12 @@ export function registerGithubRoutes(app: express.Express): void {
       path: req.body?.path,
       branch: req.body?.branch,
     }));
+  });
+
+  // 项目数据：本地 git 统计 + GitHub API 统计（本地缓存 60 秒，fresh=1 绕过缓存）。
+  app.get('/api/github/insights', async (req, res) => {
+    const repo = await requireRepo(req.query.repo);
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    res.json(await getRepoInsights(repo, { fresh }));
   });
 }

@@ -183,6 +183,8 @@ html[data-mode='simple'] body { font-size: 13.5px; }
 }
 .sm-icon-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .sm-icon-btn:disabled { opacity: 0.5; cursor: default; }
+.sm-icon-btn--active { background: var(--accent-soft); color: var(--accent-text); }
+.sm-icon-btn--active:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); }
 
 .sm-top__right .menu-wrap .btn {
   width: 30px;

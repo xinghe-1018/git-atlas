@@ -1,0 +1,577 @@
+import { runGit } from './exec.ts';
+import { apiRequest } from './github.ts';
+import { readGithubAuth } from './github-auth.ts';
+import { repoInfo } from './repo.ts';
+import type {
+  GithubInsights, InsightsBranch, InsightsCommit, InsightsContributor, InsightsIssueStats,
+  InsightsLanguage, InsightsRelease, InsightsRepoMeta, InsightsWeek, LocalContributor, LocalInsights,
+  RepoInsights, RepoInfo,
+} from '../../shared/types.ts';
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const WEEKS = 52;
+const LOCAL_CACHE_TTL_MS = 60_000;
+
+interface CacheEntry { at: number; value: RepoInsights }
+const cache = new Map<string, CacheEntry>();
+
+export function clearInsightsCache(): void {
+  cache.clear();
+}
+
+// ---------- small helpers ----------
+
+function asString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
+
+function asNumber(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function startOfWeekMs(ms: number, weekStartsOn: 0 | 1): number {
+  const d = new Date(ms);
+  const day = d.getUTCDay();
+  const offset = weekStartsOn === 1 ? (day + 6) % 7 : day;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - offset * 24 * 60 * 60 * 1000;
+}
+
+// ---------- GitHub remote parsing ----------
+
+export interface GithubRemoteRef {
+  owner: string;
+  repo: string;
+  fullName: string;
+  htmlUrl: string;
+}
+
+/** 从 remote URL 识别 GitHub 仓库（https / git@ / ssh:// 都支持）。 */
+export function parseGithubRemote(url: string | null | undefined): GithubRemoteRef | null {
+  if (!url) return null;
+  const value = url.trim();
+  let owner = '';
+  let repo = '';
+  const https = /^(?:https?|git|ssh):\/\/(?:[^@/]+@)?(?:www\.)?github\.com(?::\d+)?\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/i.exec(value);
+  const scp = /^(?:[^@/]+@)?(?:www\.)?github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)\/?$/i.exec(value);
+  if (https) {
+    owner = https[1];
+    repo = https[2];
+  } else if (scp) {
+    owner = scp[1];
+    repo = scp[2];
+  } else {
+    return null;
+  }
+  repo = repo.replace(/\.git$/i, '');
+  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  const fullName = `${owner}/${repo}`;
+  return { owner, repo, fullName, htmlUrl: `https://github.com/${fullName}` };
+}
+
+async function remoteUrls(repo: string): Promise<{ name: string; url: string }[]> {
+  const r = await runGit(repo, ['remote', '-v'], { silent: true, timeoutMs: 10_000 });
+  if (r.code !== 0) return [];
+  const map = new Map<string, string>();
+  for (const line of r.stdout.split(/\r?\n/)) {
+    const m = /^(\S+)\s+(.+?)\s+\((fetch|push)\)$/.exec(line.trim());
+    if (!m) continue;
+    if (!map.has(m[1]) || m[3] === 'fetch') map.set(m[1], m[2]);
+  }
+  return [...map.entries()].map(([name, url]) => ({ name, url }));
+}
+
+function pickGithubRemote(remotes: { name: string; url: string }[]): GithubRemoteRef | null {
+  const ordered = [...remotes].sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'));
+  for (const remote of ordered) {
+    const parsed = parseGithubRemote(remote.url);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+// ---------- local git stats ----------
+
+const EXT_LANGUAGE: Record<string, string> = {
+  ts: 'TypeScript', tsx: 'TypeScript', mts: 'TypeScript', cts: 'TypeScript',
+  js: 'JavaScript', jsx: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
+  py: 'Python', pyi: 'Python', rs: 'Rust', go: 'Go', java: 'Java', kt: 'Kotlin', kts: 'Kotlin',
+  c: 'C', h: 'C', cc: 'C++', cpp: 'C++', cxx: 'C++', hpp: 'C++', hxx: 'C++', hh: 'C++',
+  cs: 'C#', rb: 'Ruby', php: 'PHP', swift: 'Swift', m: 'Objective-C', mm: 'Objective-C',
+  scala: 'Scala', sh: 'Shell', bash: 'Shell', zsh: 'Shell', fish: 'Shell', ps1: 'PowerShell',
+  bat: 'Batchfile', cmd: 'Batchfile', html: 'HTML', htm: 'HTML', css: 'CSS', scss: 'SCSS',
+  sass: 'Sass', less: 'Less', vue: 'Vue', svelte: 'Svelte', astro: 'Astro',
+  json: 'JSON', jsonc: 'JSON', json5: 'JSON', yml: 'YAML', yaml: 'YAML', toml: 'TOML',
+  xml: 'XML', md: 'Markdown', mdx: 'MDX', markdown: 'Markdown', sql: 'SQL', lua: 'Lua',
+  dart: 'Dart', r: 'R', jl: 'Julia', ex: 'Elixir', exs: 'Elixir', erl: 'Erlang', hs: 'Haskell',
+  clj: 'Clojure', cljs: 'Clojure', zig: 'Zig', nim: 'Nim', sol: 'Solidity', proto: 'Protocol Buffer',
+  tex: 'TeX', ipynb: 'Jupyter Notebook', svg: 'SVG', ini: 'INI', cfg: 'INI', conf: 'INI',
+  gradle: 'Gradle', cmake: 'CMake', tf: 'HCL', hcl: 'HCL', graphql: 'GraphQL', gql: 'GraphQL',
+  prisma: 'Prisma', wasm: 'WebAssembly', pl: 'Perl', pm: 'Perl', groovy: 'Groovy', coffee: 'CoffeeScript',
+  less_: 'Less',
+};
+
+const BASENAME_LANGUAGE: Record<string, string> = {
+  dockerfile: 'Dockerfile', makefile: 'Makefile', 'cmakelists.txt': 'CMake', gemfile: 'Ruby',
+  rakefile: 'Ruby', podfile: 'Ruby', vagrantfile: 'Ruby', jenkinsfile: 'Groovy', justfile: 'Just',
+};
+
+const IGNORED_LANGUAGE_FILES = new Set([
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'cargo.lock', 'composer.lock',
+  'poetry.lock', 'gemfile.lock', 'pipfile.lock', 'npm-shrinkwrap.json',
+]);
+
+function languageForPath(filePath: string): string | null {
+  const base = filePath.toLowerCase().split('/').pop() || '';
+  if (IGNORED_LANGUAGE_FILES.has(base)) return null;
+  if (BASENAME_LANGUAGE[base]) return BASENAME_LANGUAGE[base];
+  const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+  return EXT_LANGUAGE[ext] ?? null;
+}
+
+function toLanguages(entries: Iterable<[string, number]>): InsightsLanguage[] {
+  const list = [...entries].filter(([, bytes]) => bytes > 0).sort((a, b) => b[1] - a[1]);
+  const total = list.reduce((sum, [, bytes]) => sum + bytes, 0);
+  return list.map(([name, bytes]) => ({ name, bytes, percent: total ? round1((bytes / total) * 100) : 0 }));
+}
+
+interface LogWeekBucket { weekStart: string; commits: number; additions: number; deletions: number }
+
+/** 解析 `git log --format=%x1e%ct --numstat`，按周累计提交与增删行。 */
+export function parseLocalWeeklyLog(output: string, nowMs = Date.now()): InsightsWeek[] {
+  const currentWeek = startOfWeekMs(nowMs, 1);
+  const buckets: LogWeekBucket[] = [];
+  for (let i = WEEKS - 1; i >= 0; i -= 1) {
+    buckets.push({ weekStart: new Date(currentWeek - i * WEEK_MS).toISOString(), commits: 0, additions: 0, deletions: 0 });
+  }
+  const indexOf = (tsSec: number): number => {
+    const weekStart = startOfWeekMs(tsSec * 1000, 1);
+    const idx = WEEKS - 1 - Math.round((currentWeek - weekStart) / WEEK_MS);
+    return idx >= 0 && idx < WEEKS ? idx : -1;
+  };
+  let current = -1;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (line.startsWith('\x1e')) {
+      const ts = Number(line.slice(1).trim());
+      current = Number.isFinite(ts) ? indexOf(ts) : -1;
+      if (current >= 0) buckets[current].commits += 1;
+      continue;
+    }
+    if (current < 0) continue;
+    const m = /^(\d+|-)\t(\d+|-)\t/.exec(line);
+    if (!m) continue;
+    if (m[1] !== '-') buckets[current].additions += Number(m[1]);
+    if (m[2] !== '-') buckets[current].deletions += Number(m[2]);
+  }
+  return buckets;
+}
+
+function parseNulFields(line: string): string[] {
+  return line.split('\0');
+}
+
+async function computeLocalInsights(repo: string, info: RepoInfo): Promise<LocalInsights> {
+  const empty: LocalInsights = {
+    commits: 0, branches: 0, tags: 0, contributors: 0, files: 0, historyBytes: 0,
+    firstCommitAt: null, lastCommitAt: null, branchesList: [], tagsList: [], recentCommits: [],
+    contributorsList: [], weeks: [], languages: [],
+  };
+  if (info.isEmpty || !info.headSha) return empty;
+
+  const [countR, branchR, tagR, shortlogR, treeR, recentR, rootR, lastR, logR] = await Promise.all([
+    runGit(repo, ['rev-list', '--count', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)%00%(objectname:short)%00%(committerdate:iso-strict)%00%(subject)', 'refs/heads'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['for-each-ref', '--sort=-creatordate', '--count=20', '--format=%(refname:short)', 'refs/tags'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['shortlog', '-sne', 'HEAD'], { silent: true, timeoutMs: 20_000 }),
+    runGit(repo, ['ls-tree', '-r', '-l', '-z', 'HEAD'], { silent: true, timeoutMs: 25_000 }),
+    runGit(repo, ['log', '-n', '12', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['rev-list', '--max-parents=0', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['log', '-1', '--format=%aI'], { silent: true, timeoutMs: 15_000 }),
+    runGit(repo, ['log', `--since=${new Date(startOfWeekMs(Date.now(), 1) - (WEEKS - 1) * WEEK_MS).toISOString()}`, '-n', '2000', '--format=%x1e%ct', '--numstat'], { silent: true, timeoutMs: 25_000 }),
+  ]);
+
+  const commits = countR.code === 0 ? Number(countR.stdout.trim()) || 0 : 0;
+
+  const branchesList: InsightsBranch[] = [];
+  if (branchR.code === 0) {
+    for (const line of branchR.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [name, headSha, updatedAt, ...subjectParts] = parseNulFields(line);
+      if (!name) continue;
+      branchesList.push({
+        name, headSha: headSha || '', updatedAt: updatedAt || null,
+        subject: subjectParts.join('\0'), isCurrent: name === info.branch,
+      });
+    }
+  }
+
+  const tagsList = tagR.code === 0 ? tagR.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+
+  const contributorsList: LocalContributor[] = [];
+  let contributorTotal = 0;
+  if (shortlogR.code === 0) {
+    for (const line of shortlogR.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let m = /^\s*(\d+)\t(.*?)\s+<([^>]*)>\s*$/.exec(line);
+      if (m) {
+        contributorsList.push({ commits: Number(m[1]), name: m[2].trim(), email: m[3].trim() });
+        contributorTotal += 1;
+        continue;
+      }
+      m = /^\s*(\d+)\t(.+)$/.exec(line);
+      if (m) {
+        contributorsList.push({ commits: Number(m[1]), name: m[2].trim(), email: '' });
+        contributorTotal += 1;
+      }
+    }
+    contributorsList.sort((a, b) => b.commits - a.commits);
+  }
+
+  let files = 0;
+  let historyBytes = 0;
+  const langBytes = new Map<string, number>();
+  if (treeR.code === 0) {
+    for (const entry of treeR.stdout.split('\0')) {
+      if (!entry) continue;
+      const tab = entry.indexOf('\t');
+      if (tab < 0) continue;
+      const meta = entry.slice(0, tab).trim().split(/\s+/);
+      const type = meta[1];
+      if (type !== 'blob') continue;
+      files += 1;
+      const size = Number(meta[3]);
+      const bytes = Number.isFinite(size) ? size : 0;
+      historyBytes += bytes;
+      const filePath = entry.slice(tab + 1);
+      const lang = languageForPath(filePath);
+      if (lang) langBytes.set(lang, (langBytes.get(lang) ?? 0) + bytes);
+    }
+  }
+
+  const recentCommits: InsightsCommit[] = [];
+  if (recentR.code === 0) {
+    for (const line of recentR.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parts = line.split('\x1f');
+      if (parts.length < 5) continue;
+      recentCommits.push({ sha: parts[0], subject: parts.slice(4).join('\x1f'), author: parts[2], date: parts[3] || null });
+    }
+  }
+
+  let firstCommitAt: string | null = null;
+  const rootSha = rootR.code === 0 ? rootR.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] : undefined;
+  if (rootSha) {
+    const showR = await runGit(repo, ['show', '-s', '--format=%aI', rootSha], { silent: true, timeoutMs: 10_000 });
+    if (showR.code === 0) firstCommitAt = showR.stdout.trim() || null;
+  }
+  const lastCommitAt = lastR.code === 0 ? lastR.stdout.trim() || null : null;
+  const weeks = logR.code === 0 ? parseLocalWeeklyLog(logR.stdout) : [];
+
+  return {
+    commits,
+    branches: branchesList.length,
+    tags: tagsList.length,
+    contributors: contributorTotal || contributorsList.length,
+    files,
+    historyBytes,
+    firstCommitAt,
+    lastCommitAt,
+    branchesList,
+    tagsList,
+    recentCommits,
+    contributorsList,
+    weeks,
+    languages: toLanguages(langBytes),
+  };
+}
+
+// ---------- GitHub API stats ----------
+
+interface RawInsightsRepo {
+  full_name?: unknown;
+  name?: unknown;
+  owner?: { login?: unknown } | null;
+  html_url?: unknown;
+  description?: unknown;
+  homepage?: unknown;
+  private?: unknown;
+  fork?: unknown;
+  archived?: unknown;
+  visibility?: unknown;
+  default_branch?: unknown;
+  language?: unknown;
+  license?: { spdx_id?: unknown; name?: unknown } | null;
+  topics?: unknown;
+  stargazers_count?: unknown;
+  forks_count?: unknown;
+  subscribers_count?: unknown;
+  watchers_count?: unknown;
+  open_issues_count?: unknown;
+  size?: unknown;
+  created_at?: unknown;
+  updated_at?: unknown;
+  pushed_at?: unknown;
+}
+
+interface RawActivityWeek { week?: unknown; total?: unknown }
+interface RawRelease { tag_name?: unknown; name?: unknown; published_at?: unknown; created_at?: unknown; html_url?: unknown; prerelease?: unknown; draft?: unknown }
+interface RawContributor { login?: unknown; avatar_url?: unknown; html_url?: unknown; contributions?: unknown; type?: unknown }
+
+function toMeta(raw: RawInsightsRepo, fullName: string): InsightsRepoMeta {
+  const owner = asString(raw.owner?.login) ?? fullName.split('/')[0] ?? '';
+  const name = asString(raw.name) ?? fullName.split('/')[1] ?? fullName;
+  const licenseRaw = raw.license && typeof raw.license === 'object' ? raw.license : null;
+  const spdx = licenseRaw ? asString(licenseRaw.spdx_id) : null;
+  const licenseName = licenseRaw ? asString(licenseRaw.name) : null;
+  const license = spdx && spdx !== 'NOASSERTION' ? spdx : licenseName;
+  return {
+    fullName: asString(raw.full_name) ?? fullName,
+    owner,
+    name,
+    htmlUrl: asString(raw.html_url) ?? `https://github.com/${fullName}`,
+    description: asString(raw.description),
+    homepage: asString(raw.homepage),
+    private: raw.private === true,
+    fork: raw.fork === true,
+    archived: raw.archived === true,
+    visibility: asString(raw.visibility),
+    defaultBranch: asString(raw.default_branch) ?? 'main',
+    language: asString(raw.language),
+    license,
+    topics: Array.isArray(raw.topics) ? raw.topics.filter((t): t is string => typeof t === 'string' && t.trim() !== '').slice(0, 12) : [],
+    stars: asNumber(raw.stargazers_count),
+    forks: asNumber(raw.forks_count),
+    watchers: asNumber(raw.subscribers_count) || asNumber(raw.watchers_count),
+    openIssues: asNumber(raw.open_issues_count),
+    sizeKb: asNumber(raw.size),
+    createdAt: asString(raw.created_at),
+    updatedAt: asString(raw.updated_at),
+    pushedAt: asString(raw.pushed_at),
+  };
+}
+
+function friendlyGithubError(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string') {
+    return (err as { message: string }).message;
+  }
+  return '读取 GitHub 数据失败，请稍后再试。';
+}
+
+async function statsArray<T>(path: string, token: string | null): Promise<T[]> {
+  // GitHub 统计接口首次请求可能返回 202 空体（后台正在计算），隔几秒多试几次。
+  const waits = [1000, 2000, 3000];
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
+    const res = await apiRequest<unknown>(path, { token, timeoutMs: 15_000 });
+    if (Array.isArray(res.data) && res.data.length > 0) return res.data as T[];
+    if (attempt < waits.length) await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+  }
+  return [];
+}
+
+function parseCodeFrequency(raw: unknown[]): Map<number, { additions: number; deletions: number }> {
+  const map = new Map<number, { additions: number; deletions: number }>();
+  for (const item of raw) {
+    let week: number | null = null;
+    let additions = 0;
+    let deletions = 0;
+    if (Array.isArray(item)) {
+      week = typeof item[0] === 'number' ? item[0] : null;
+      additions = asNumber(item[1]);
+      deletions = asNumber(item[2]);
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      week = typeof obj.week === 'number' ? obj.week : null;
+      additions = asNumber(obj.additions);
+      deletions = asNumber(obj.deletions);
+    }
+    if (week !== null) map.set(week, { additions, deletions });
+  }
+  return map;
+}
+
+function nearestFrequency(map: Map<number, { additions: number; deletions: number }>, week: number) {
+  if (map.size === 0) return null;
+  const direct = map.get(week);
+  if (direct) return direct;
+  let best: { additions: number; deletions: number } | null = null;
+  let bestDiff = Infinity;
+  for (const [ts, value] of map) {
+    const diff = Math.abs(ts - week);
+    if (diff < bestDiff) { bestDiff = diff; best = value; }
+  }
+  return bestDiff <= 3 * 24 * 60 * 60 ? best : null;
+}
+
+async function fetchGithubInsights(fullName: string, token: string | null, localWeeks: InsightsWeek[]): Promise<{
+  github: GithubInsights | null; error: string | null; warnings: string[];
+}> {
+  const warnings: string[] = [];
+  let repoRaw: RawInsightsRepo;
+  try {
+    const res = await apiRequest<RawInsightsRepo>(`/repos/${fullName}`, { token, timeoutMs: 15_000 });
+    if (!res.data || typeof res.data !== 'object') {
+      throw new Error('GitHub 返回了无法识别的仓库信息。');
+    }
+    repoRaw = res.data;
+  } catch (err) {
+    return { github: null, error: friendlyGithubError(err), warnings };
+  }
+  const meta = toMeta(repoRaw, fullName);
+
+  const section = async <T,>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch {
+      warnings.push(`${label}暂时取不到。`);
+      return fallback;
+    }
+  };
+
+  const [languagesRaw, contributorsRaw, activityRaw, frequencyRaw, releasesRaw, issues] = await Promise.all([
+    section('语言统计', async () => {
+      const res = await apiRequest<Record<string, unknown>>(`/repos/${fullName}/languages`, { token, timeoutMs: 15_000 });
+      return res.data && typeof res.data === 'object' ? res.data : {};
+    }, {} as Record<string, unknown>),
+    section('贡献者数据', async () => {
+      const res = await apiRequest<RawContributor[]>(`/repos/${fullName}/contributors?per_page=100&anon=0`, { token, timeoutMs: 15_000 });
+      return Array.isArray(res.data) ? res.data : [];
+    }, [] as RawContributor[]),
+    section('提交活跃度', () => statsArray<RawActivityWeek>(`/repos/${fullName}/stats/commit_activity`, token), [] as RawActivityWeek[]),
+    section('代码增删统计', () => statsArray<unknown>(`/repos/${fullName}/stats/code_frequency`, token), [] as unknown[]),
+    section('版本发布', async () => {
+      const res = await apiRequest<RawRelease[]>(`/repos/${fullName}/releases?per_page=10`, { token, timeoutMs: 15_000 });
+      return Array.isArray(res.data) ? res.data : [];
+    }, [] as RawRelease[]),
+    section<InsightsIssueStats | null>('Issue/PR 统计', async () => {
+      const [openIssuesRes, openPrsRes, closedIssuesRes, closedPrsRes] = await Promise.all([
+        apiRequest<unknown[]>(`/repos/${fullName}/issues?state=open&per_page=1`, { token, timeoutMs: 15_000 }),
+        apiRequest<unknown[]>(`/repos/${fullName}/pulls?state=open&per_page=1`, { token, timeoutMs: 15_000 }),
+        apiRequest<unknown[]>(`/repos/${fullName}/issues?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
+        apiRequest<unknown[]>(`/repos/${fullName}/pulls?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
+      ]);
+      const openPrs = openPrsRes.total ?? 0;
+      const closedPrs = closedPrsRes.total ?? 0;
+      // issues 端点会把 PR 也算进去：用总数减去 PR 数。
+      const openAll = meta.openIssues || openIssuesRes.total || 0;
+      const closedAll = closedIssuesRes.total ?? 0;
+      return {
+        openIssues: Math.max(0, openAll - openPrs),
+        closedIssues: Math.max(0, closedAll - closedPrs),
+        openPrs,
+        closedPrs,
+      };
+    }, null),
+  ]);
+
+  const languages = toLanguages(Object.entries(languagesRaw).map(([name, bytes]) => [name, asNumber(bytes)] as [string, number]));
+
+  const contributors: InsightsContributor[] = contributorsRaw
+    .filter((c) => asString(c.login) !== null)
+    .map((c) => ({
+      login: asString(c.login) ?? '',
+      avatarUrl: asString(c.avatar_url),
+      htmlUrl: asString(c.html_url),
+      contributions: asNumber(c.contributions),
+    }))
+    .sort((a, b) => b.contributions - a.contributions)
+    .slice(0, 100);
+
+  const freqMap = parseCodeFrequency(frequencyRaw);
+  let weeks: InsightsWeek[] = [];
+  let hasCodeFrequency = false;
+  if (activityRaw.length > 0) {
+    hasCodeFrequency = freqMap.size > 0;
+    if (!hasCodeFrequency) warnings.push('代码增删统计暂时取不到，图表只显示提交次数。');
+    weeks = activityRaw
+      .filter((w) => w && typeof w.week === 'number')
+      .map((w) => {
+        const week = w.week as number;
+        const f = nearestFrequency(freqMap, week);
+        return {
+          weekStart: new Date(week * 1000).toISOString(),
+          commits: asNumber(w.total),
+          additions: f?.additions ?? 0,
+          deletions: f?.deletions ?? 0,
+        };
+      })
+      .sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+  } else {
+    weeks = localWeeks;
+    hasCodeFrequency = localWeeks.some((w) => w.additions > 0 || w.deletions > 0);
+    warnings.push('提交活跃度暂时取不到，已改用本机统计。');
+  }
+
+  const releases: InsightsRelease[] = releasesRaw
+    .filter((r) => r && r.draft !== true && asString(r.tag_name) !== null)
+    .map((r) => ({
+      tagName: asString(r.tag_name) ?? '',
+      name: asString(r.name) ?? asString(r.tag_name) ?? '',
+      publishedAt: asString(r.published_at) ?? asString(r.created_at) ?? null,
+      htmlUrl: asString(r.html_url),
+      prerelease: r.prerelease === true,
+    }));
+
+  return {
+    github: { meta, languages, contributors, weeks, issues, releases, hasCodeFrequency },
+    error: null,
+    warnings,
+  };
+}
+
+// ---------- public API ----------
+
+async function buildInsights(repoPath: string): Promise<RepoInsights> {
+  const info = await repoInfo(repoPath);
+  const local = await computeLocalInsights(repoPath, info);
+  const remotes = await remoteUrls(repoPath);
+  const ghRemote = pickGithubRemote(remotes);
+  let github: GithubInsights | null = null;
+  let githubError: string | null = null;
+  const warnings: string[] = [];
+  if (ghRemote) {
+    try {
+      const auth = readGithubAuth();
+      const res = await fetchGithubInsights(ghRemote.fullName, auth?.token ?? null, local.weeks);
+      github = res.github;
+      githubError = res.error;
+      warnings.push(...res.warnings);
+    } catch (err) {
+      githubError = friendlyGithubError(err);
+    }
+  }
+  return {
+    repo: repoPath,
+    name: info.name,
+    branch: info.branch,
+    headSha: info.headSha,
+    githubFullName: ghRemote?.fullName ?? null,
+    github,
+    local,
+    githubError,
+    warnings,
+    fetchedAt: new Date().toISOString(),
+    cached: false,
+  };
+}
+
+/** 仓库全貌数据：本地 git 统计 +（可选）GitHub API 数据；60 秒缓存，fresh 绕过。 */
+export async function getRepoInsights(repoPath: string, opts: { fresh?: boolean } = {}): Promise<RepoInsights> {
+  const key = repoPath.replace(/\\/g, '/').toLowerCase();
+  const now = Date.now();
+  if (!opts.fresh) {
+    const hit = cache.get(key);
+    if (hit && now - hit.at < LOCAL_CACHE_TTL_MS) return { ...hit.value, cached: true };
+  }
+  const value = await buildInsights(repoPath);
+  cache.set(key, { at: Date.now(), value });
+  if (cache.size > 30) {
+    for (const [k, entry] of cache) {
+      if (Date.now() - entry.at > LOCAL_CACHE_TTL_MS * 3) cache.delete(k);
+    }
+  }
+  return value;
+}

@@ -22,7 +22,7 @@ function ghError(err: unknown, fallback: string): PlainError {
 /** GitHub 登录（访问令牌）与仓库导入：登录后列出账号可见仓库，点一行直接克隆并打开。 */
 export function GithubImportModal({ onClose, onOpened }: {
   onClose: () => void;
-  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
+  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null, opts?: { insights?: boolean }) => void;
 }) {
   const [status, setStatus] = useState<GithubStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -150,7 +150,7 @@ export function GithubImportModal({ onClose, onOpened }: {
     setImportError(null);
     try {
       const res = await api.githubImport({ fullName: repo.fullName });
-      onOpened(res.repo, res.status);
+      onOpened(res.repo, res.status, { insights: true });
     } catch (err) {
       setImportError(ghError(err, '导入这个仓库没有成功，请再试一次。'));
       if (err instanceof ApiError && (err.code === 'GITHUB_AUTH' || err.code === 'GITHUB_LOGIN_REQUIRED')) {

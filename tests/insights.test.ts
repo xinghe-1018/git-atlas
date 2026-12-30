@@ -1,0 +1,247 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import express from 'express';
+
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP
+  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : path.join(os.homedir(), '.git-atlas-test-tmp'));
+fs.mkdirSync(TMP_BASE, { recursive: true });
+const TMP = fs.mkdtempSync(path.join(TMP_BASE, 'git-atlas-insights-test-'));
+process.env.GIT_ATLAS_HOME = path.join(TMP, 'state');
+process.env.GIT_AUTHOR_NAME = 'Atlas Test';
+process.env.GIT_AUTHOR_EMAIL = 'atlas@example.com';
+process.env.GIT_COMMITTER_NAME = 'Atlas Test';
+process.env.GIT_COMMITTER_EMAIL = 'atlas@example.com';
+
+const { parseGithubRemote, parseLocalWeeklyLog, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
+const { writeGithubAuth, clearGithubAuth } = await import('../server/git/github-auth.ts');
+
+let apiServer: import('node:http').Server | null = null;
+const apiState = { failRepo: false, failLanguages: false };
+
+after(() => {
+  apiServer?.close();
+  clearGithubAuth();
+  delete process.env.GIT_ATLAS_GITHUB_API;
+  try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+function gitSync(cwd: string, args: string[]): string {
+  return execFileSync('git', ['-c', 'core.autocrlf=false', ...args], {
+    cwd, encoding: 'utf8',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function makeRepo(remoteUrl: string): string {
+  const dir = fs.mkdtempSync(path.join(TMP, 'repo-'));
+  gitSync(dir, ['init', '-b', 'main']);
+  gitSync(dir, ['config', 'user.name', 'Atlas Test']);
+  gitSync(dir, ['config', 'user.email', 'atlas@example.com']);
+  gitSync(dir, ['config', 'commit.gpgsign', 'false']);
+  fs.writeFileSync(path.join(dir, 'index.ts'), 'const a = 1;\nconst b = 2;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'notes.md'), '# Notes\n', 'utf8');
+  gitSync(dir, ['add', '-A']);
+  gitSync(dir, ['commit', '-m', 'first commit']);
+  gitSync(dir, ['checkout', '-b', 'feature/stats']);
+  fs.appendFileSync(path.join(dir, 'index.ts'), 'const c = 3;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'extra.py'), 'print("hi")\n', 'utf8');
+  gitSync(dir, ['add', '-A']);
+  gitSync(dir, ['commit', '-m', 'add stats helper']);
+  gitSync(dir, ['-c', 'tag.gpgSign=false', 'tag', '-a', 'v1.0', '-m', 'v1.0']);
+  gitSync(dir, ['checkout', 'main']);
+  fs.writeFileSync(path.join(dir, 'README.md'), '# Hello\n', 'utf8');
+  gitSync(dir, ['add', '-A']);
+  gitSync(dir, ['commit', '-m', 'docs: add readme']);
+  if (remoteUrl) gitSync(dir, ['remote', 'add', 'origin', remoteUrl]);
+  return dir;
+}
+
+async function startMockApi(): Promise<void> {
+  const app = express();
+  app.use((req, res, next) => {
+    // 与真实 GitHub 一致：公共仓库允许匿名读取；带了无效令牌才拒绝。
+    const auth = req.headers.authorization;
+    if (auth !== undefined && auth !== 'Bearer test-token') { res.status(401).json({ message: 'Bad credentials' }); return; }
+    next();
+  });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const weekA = Math.floor((nowSec - 7 * 86400) / 604800) * 604800;
+  const weekB = Math.floor((nowSec - 14 * 86400) / 604800) * 604800;
+  const repoRaw = {
+    full_name: 'octo/hello', name: 'hello', owner: { login: 'octo' }, html_url: 'https://github.com/octo/hello',
+    description: 'Hello world', homepage: 'https://hello.example', private: false, fork: false, archived: false,
+    visibility: 'public', default_branch: 'main', language: 'TypeScript', license: { spdx_id: 'MIT', name: 'MIT License' },
+    topics: ['git', 'visualization'], stargazers_count: 5, forks_count: 2, subscribers_count: 3, watchers_count: 5,
+    open_issues_count: 7, size: 128, created_at: '2023-01-02T03:04:05Z', updated_at: '2026-01-02T03:04:05Z', pushed_at: '2026-01-03T03:04:05Z',
+  };
+  app.get('/repos/octo/hello', (_req, res) => {
+    if (apiState.failRepo) { res.status(500).json({ message: 'boom' }); return; }
+    res.json(repoRaw);
+  });
+  app.get('/repos/octo/hello/languages', (_req, res) => {
+    if (apiState.failLanguages) { res.status(500).json({ message: 'boom' }); return; }
+    res.json({ TypeScript: 600, Markdown: 200, Python: 200 });
+  });
+  app.get('/repos/octo/hello/contributors', (_req, res) => {
+    res.json([
+      { login: 'alice', avatar_url: 'https://avatars.example/alice.png', html_url: 'https://github.com/alice', contributions: 12 },
+      { login: 'bob', avatar_url: null, html_url: 'https://github.com/bob', contributions: 4 },
+    ]);
+  });
+  app.get('/repos/octo/hello/stats/commit_activity', (_req, res) => {
+    res.json([{ week: weekB, total: 3, days: [0, 0, 0, 0, 0, 0, 0] }, { week: weekA, total: 5, days: [0, 0, 0, 0, 0, 0, 0] }]);
+  });
+  app.get('/repos/octo/hello/stats/code_frequency', (_req, res) => {
+    res.json([[weekB, 10, 2], [weekA, 20, 5]]);
+  });
+  app.get('/repos/octo/hello/releases', (_req, res) => {
+    res.json([
+      { tag_name: 'v1.0', name: 'First', published_at: '2026-01-01T00:00:00Z', html_url: 'https://github.com/octo/hello/releases/v1.0', prerelease: false, draft: false },
+      { tag_name: 'v0.9', name: 'Draft', published_at: null, html_url: null, prerelease: true, draft: true },
+    ]);
+  });
+  app.get('/repos/octo/hello/issues', (req, res) => {
+    const state = req.query.state === 'closed' ? 'closed' : 'open';
+    // 共 10 条：其中 3 条是 PR → 7 个 Issue；open 的 PR 有 2 个。
+    const total = state === 'closed' ? 8 : 10;
+    res.setHeader('Link', `<https://api.github.com/repos/octo/hello/issues?state=${state}&per_page=1&page=${total}>; rel="last"`);
+    res.json([{ id: 1 }]);
+  });
+  app.get('/repos/octo/hello/pulls', (req, res) => {
+    const state = req.query.state === 'closed' ? 'closed' : 'open';
+    const total = state === 'open' ? 2 : 3;
+    res.setHeader('Link', `<https://api.github.com/repos/octo/hello/pulls?state=${state}&per_page=1&page=${total}>; rel="last"`);
+    res.json([{ id: 1 }]);
+  });
+  await new Promise<void>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve());
+    apiServer = s;
+  });
+  const addr = apiServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('no port');
+  process.env.GIT_ATLAS_GITHUB_API = `http://127.0.0.1:${addr.port}`;
+}
+
+test('parseGithubRemote 识别常见 GitHub 远端写法', () => {
+  for (const url of [
+    'https://github.com/octo/hello.git',
+    'https://github.com/octo/hello',
+    'https://token@github.com/octo/hello.git',
+    'git@github.com:octo/hello.git',
+    'ssh://git@github.com/octo/hello.git',
+  ]) {
+    const ref = parseGithubRemote(url);
+    assert.deepEqual(ref && { owner: ref.owner, repo: ref.repo, fullName: ref.fullName }, { owner: 'octo', repo: 'hello', fullName: 'octo/hello' }, url);
+  }
+  assert.equal(parseGithubRemote('https://gitlab.com/octo/hello.git'), null);
+  assert.equal(parseGithubRemote('https://github.com/octo'), null);
+  assert.equal(parseGithubRemote(''), null);
+});
+
+test('parseLocalWeeklyLog 按周累计提交与增删', () => {
+  const now = Date.UTC(2026, 5, 10, 12); // 周三
+  const ts = Math.floor(Date.UTC(2026, 5, 9, 10) / 1000); // 本周二
+  const output = ['\x1e' + ts, '12\t3\tindex.ts', '0\t1\timage.bin', '\x1e' + (ts - 7 * 86400), '4\t0\tnotes.md', '-\t-\timage.bin', ''].join('\n');
+  const weeks = parseLocalWeeklyLog(output, now);
+  assert.equal(weeks.length, 52);
+  const thisWeek = weeks[51];
+  assert.equal(thisWeek.commits, 1);
+  assert.equal(thisWeek.additions, 12);
+  assert.equal(thisWeek.deletions, 4);
+  const lastWeek = weeks[50];
+  assert.equal(lastWeek.commits, 1);
+  assert.equal(lastWeek.additions, 4);
+  assert.equal(lastWeek.deletions, 0);
+  assert.equal(weeks.reduce((n, w) => n + w.commits, 0), 2);
+});
+
+test('getRepoInsights 汇总本地统计与 GitHub API 数据', async () => {
+  await startMockApi();
+  writeGithubAuth({ token: 'test-token', login: 'octo', name: 'Octo', avatarUrl: null, htmlUrl: null, savedAt: Date.now() });
+  clearInsightsCache();
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(data.githubFullName, 'octo/hello');
+  assert.equal(data.githubError, null);
+  assert.deepEqual(data.warnings, []);
+  assert.equal(data.local.commits, 2);
+  assert.equal(data.local.branches, 2);
+  assert.equal(data.local.tags, 1);
+  assert.deepEqual(data.local.tagsList, ['v1.0']);
+  assert.equal(data.local.files, 3);
+  assert.equal(data.local.branchesList.find((b) => b.name === 'main')?.isCurrent, true);
+  assert.equal(data.local.recentCommits[0].subject, 'docs: add readme');
+  // 扩展名语言统计：.ts → TypeScript, .md → Markdown（feature 分支的 .py 不计入当前分支）
+  assert.deepEqual(data.local.languages.map((l) => l.name).sort(), ['Markdown', 'TypeScript']);
+  assert.equal(data.local.weeks.reduce((n, w) => n + w.commits, 0), 2);
+  assert.ok(data.local.weeks.some((w) => w.additions > 0));
+  const gh = data.github!;
+  assert.equal(gh.meta.stars, 5);
+  assert.equal(gh.meta.forks, 2);
+  assert.equal(gh.meta.watchers, 3);
+  assert.equal(gh.meta.license, 'MIT');
+  assert.equal(gh.meta.description, 'Hello world');
+  assert.deepEqual(gh.meta.topics, ['git', 'visualization']);
+  assert.deepEqual(gh.languages.map((l) => [l.name, l.percent]), [['TypeScript', 60], ['Markdown', 20], ['Python', 20]]);
+  assert.deepEqual(gh.contributors.map((c) => [c.login, c.contributions]), [['alice', 12], ['bob', 4]]);
+  // 7 个 issue（10 - 3 个 PR），其中 open PR 2、closed PR 3
+  assert.deepEqual(gh.issues, { openIssues: 5, closedIssues: 5, openPrs: 2, closedPrs: 3 });
+  assert.equal(gh.releases.length, 1);
+  assert.equal(gh.releases[0].tagName, 'v1.0');
+  assert.equal(gh.hasCodeFrequency, true);
+  assert.equal(gh.weeks.length, 2);
+  const sumAdd = gh.weeks.reduce((n, w) => n + w.additions, 0);
+  const sumDel = gh.weeks.reduce((n, w) => n + w.deletions, 0);
+  assert.equal(sumAdd, 30);
+  assert.equal(sumDel, 7);
+  // 第二次读取走 60 秒缓存
+  const cached = await getRepoInsights(repo);
+  assert.equal(cached.cached, true);
+  assert.equal(cached.github?.meta.stars, 5);
+});
+
+test('getRepoInsights 部分数据源失败时降级并记录 warnings', async () => {
+  writeGithubAuth({ token: 'test-token', login: 'octo', name: 'Octo', avatarUrl: null, htmlUrl: null, savedAt: Date.now() });
+  clearInsightsCache();
+  apiState.failLanguages = true;
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  const data = await getRepoInsights(repo, { fresh: true });
+  apiState.failLanguages = false;
+  assert.ok(data.github);
+  assert.deepEqual(data.github!.languages, []);
+  assert.ok(data.warnings.some((w) => w.includes('语言统计')));
+  assert.ok(data.github!.meta.stars === 5);
+});
+
+test('getRepoInsights 仓库 API 失败时仍返回本地数据', async () => {
+  clearInsightsCache();
+  apiState.failRepo = true;
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  const data = await getRepoInsights(repo, { fresh: true });
+  apiState.failRepo = false;
+  assert.equal(data.github, null);
+  assert.equal(data.githubFullName, 'octo/hello');
+  assert.ok(data.githubError && data.githubError.length > 0);
+  assert.equal(data.local.commits, 2);
+});
+
+test('getRepoInsights 没有 GitHub 远端时只返回本地数据', async () => {
+  clearInsightsCache();
+  const local = makeRepo('');
+  const data = await getRepoInsights(local, { fresh: true });
+  assert.equal(data.github, null);
+  assert.equal(data.githubFullName, null);
+  assert.equal(data.githubError, null);
+  assert.equal(data.local.commits, 2);
+  clearGithubAuth();
+  const data2 = await getRepoInsights(makeRepo('https://github.com/octo/hello.git'), { fresh: true });
+  assert.ok(data2.github);
+  assert.equal(data2.github!.meta.stars, 5);
+  assert.equal(data2.githubError, null);
+  assert.equal(data2.local.commits, 2);
+});

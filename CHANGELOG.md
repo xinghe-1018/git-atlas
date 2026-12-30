@@ -8,6 +8,8 @@
 - 全盘仓库扫描：`POST /api/repos/scan` 支持 `scope: "all"`（扫描本机所有磁盘根，预算 300000 目录 / 120s / 5000 仓库、深度 8）；扫描中仓库目录实时逐行显示新发现的项目，切走页面或打开仓库不取消扫描；成功后整体替换 discovered，并把上次扫描范围记入 `RepoCatalogView.scanScope`。
 - GitHub 登录与导入：欢迎页新增「从 GitHub 导入」，用个人访问令牌登录后列出 / 搜索账号可见仓库，点一行克隆到 `~/GitAtlas/<repo>` 并直接打开；登录后 clone / fetch / pull / push 等自动注入仅对 `https://github.com/` 生效的认证；令牌只保存在状态目录 `credentials.json`，可一键退出登录。
 - GitHub 相关 API：`GET /api/github/status`、`POST /api/github/login`、`POST /api/github/logout`、`GET /api/github/repos`、`POST /api/github/import`；新增 `tests/github.test.ts` 用本地 mock API 与裸仓库覆盖登录、列表、搜索、导入、失败清理与令牌隔离。
+- 项目数据仪表盘：GitHub 导入完成后自动打开，也可从极简顶栏脉冲图标、「更多 → 项目数据」或专业模式侧栏「项目数据」进入；展示 Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI、近 52 周提交与代码增删图、语言构成、贡献者、Issue 与 PR 开闭、发布版本、分支、标签、最近提交；GitHub 与本机数据合并，部分接口失败或无远端时降级。新 API：`GET /api/github/insights`。
+- 新增 `server/git/proxy.ts`（代理解析）与 `tests/proxy.test.ts`、`tests/insights.test.ts`。
 - 体验升级准备：`docs/EXPERIENCE-UPGRADE.md`（P0 / P1 / P2 大纲、8 条原则 × 状态矩阵验收、100× 定义与风险对策）。
 - 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
 - 改造前基线数据与说明：`docs/bench/BASELINE.md`、`api-baseline.json`、`ui-baseline.json`。
@@ -21,6 +23,7 @@
 
 ### Changed
 - 欢迎页新增第四个入口「从 GitHub 导入」；专业模式「打开仓库」弹窗也接入本机仓库目录面板，并精简其中的说明文字。
+- 网络类 Git 操作（克隆 / 拉取 / 推送 / 标签 / 子模块）自动走代理：已有代理环境变量时优先使用，否则在 Windows 上读取系统代理（如 `127.0.0.1:7890`）并注入 git 子进程，修复令牌已登录但导入仍报 `Recv failure: Connection reset` 的问题。
 - 仓库目录全盘扫描结果会随扫描进度流式出现；扫描任务改为全局后台任务，离开欢迎页后继续完成并自动合并。
 - 未保存过模式偏好的用户默认进入极简模式；专业模式保留原有全部 Git 视图与操作。
 - 推送被拒（例如网上有新提交）后自动补一次 fetch，让顶栏从「上传」切到「下载」，不再卡在没有下载入口的提示上；合并 / 变基等进行中时同步按钮显示「合并中」并禁用。
@@ -30,6 +33,7 @@
 
 ### Fixed
 - GitHub 导入 / 登录错误在极简模式下直接显示服务端可读原因，不再叠加重复详情或显示无关的权限说明。
+- 修复 GitHub 弹窗搜索框的放大镜图标压住 placeholder 的样式问题，搜索框恢复常规字体（等宽字体只用于令牌输入框）。
 - 修正仓库扫描测试中全盘预算的过时断言（与新预算 300000 / 120s / 5000 对齐）。
 - 修复从 Git Bash / MSYS 启动服务时 `TMPDIR`/`TMP`/`TEMP` 为 `/tmp` 导致 Windows 原生 git 提交报 `could not create temporary file` 的问题；检测到无效临时目录时回退到系统临时目录。
 - 修复视图显式刷新后仍命中旧快照 TTL、导致 fetch/pull 后的 ahead/behind 状态不更新的问题。

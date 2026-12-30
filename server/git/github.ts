@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { runGit } from './exec.ts';
+import { gitProxyEnv } from './proxy.ts';
 import { normPath } from './repo-paths.ts';
 import { openRepoWithStatus } from './repo.ts';
 import {
@@ -87,12 +88,26 @@ function toRepo(raw: RawRepo): GithubRepo | null {
   };
 }
 
-interface ApiResponse<T> {
+export interface ApiResponse<T> {
   data: T;
   hasNext: boolean;
+  /** 从 Link rel="last" 解析出的最后一页页码（per_page=1 时即总数）；无法判断时为 null。 */
+  total: number | null;
 }
 
-async function apiRequest<T>(
+function lastPageFromLink(link: string): number | null {
+  const m = /<([^>]+)>;\s*rel="last"/.exec(link);
+  if (!m) return null;
+  try {
+    const page = new URL(m[1]).searchParams.get('page');
+    const n = page ? Number(page) : NaN;
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiRequest<T>(
   pathname: string,
   opts: { token?: string | null; timeoutMs?: number } = {},
 ): Promise<ApiResponse<T>> {
@@ -117,7 +132,9 @@ async function apiRequest<T>(
   if (res.ok) {
     const link = res.headers.get('link') || '';
     const hasNext = /rel="next"/.test(link);
-    return { data: body as T, hasNext };
+    const fromLink = lastPageFromLink(link);
+    const total = fromLink ?? (Array.isArray(body) ? body.length : null);
+    return { data: body as T, hasNext, total };
   }
   const msg = body && typeof body === 'object' ? asString((body as Record<string, unknown>).message) : null;
   if (res.status === 401) {
@@ -264,7 +281,7 @@ export async function importGithubRepo(input: { fullName?: unknown; path?: unkno
   }
   const destWasEmpty = !exists(dest) || isEmptyDir(dest);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-  const jobEnv = { GIT_TERMINAL_PROMPT: '0', ...githubAuthConfigEnv(token) };
+  const jobEnv = { GIT_TERMINAL_PROMPT: '0', ...gitProxyEnv(), ...githubAuthConfigEnv(token) };
   const args = ['clone'];
   if (branch) args.push('--branch', branch);
   args.push('--', `${cloneBase()}/${fullName}.git`, dest);
@@ -277,6 +294,8 @@ export async function importGithubRepo(input: { fullName?: unknown; path?: unkno
       message = '无法访问这个 GitHub 仓库，请确认登录有效并且有权限。';
     } else if (/not found in upstream origin/i.test(errText)) {
       message = '这个仓库里没有找到指定的分支。';
+    } else if (/Connection reset|Could not resolve host|Failed to connect|Connection timed out|unable to access|Empty reply from server|SSL|TLS|Recv failure|Send failure/i.test(errText)) {
+      message = '连接 GitHub 失败，请检查网络或系统代理后重试。';
     }
     throw new HttpError(422, message, { code: 'GITHUB_IMPORT_FAILED', detail: errText, command: r.command });
   }

@@ -4,7 +4,7 @@ import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { RepoModal, type RepoModalMode } from '../components/RepoModal';
 import { RepoCatalogPanel } from '../components/RepoCatalogPanel';
 
-export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void }) {
+export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, status?: WorktreeStatus | null, opts?: { insights?: boolean }) => void }) {
   const [modal, setModal] = useState<RepoModalMode | null>(null);
 
   return (

@@ -5,6 +5,7 @@ import { git, runGit, gitResult, type GitResult } from './exec.ts';
 import { getGitDir, detectOperation, safeRef, requireString } from './repo.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { githubAuthConfigEnv } from './github-auth.ts';
+import { gitProxyEnv } from './proxy.ts';
 import type {
   OpResult, RemoteInfo, BranchInfo, BranchesResult, TagInfo, StashEntry, ReflogEntry,
   ConflictFile, ConflictFileContent, RebasePlanCommit, WorktreeInfo, SubmoduleInfo,
@@ -15,7 +16,8 @@ import type {
 
 /** 网络类操作的 git 环境：关闭交互提示，并在已登录 GitHub 时为 github.com 注入认证头（不落盘、不进日志）。 */
 function netEnv(extra: Record<string, string> = {}): Record<string, string> {
-  return { GIT_TERMINAL_PROMPT: '0', ...githubAuthConfigEnv(), ...extra };
+  // 同时带上系统代理（Windows WinINET / 已有环境变量），否则从桌面启动的 git 可能直连失败。
+  return { GIT_TERMINAL_PROMPT: '0', ...gitProxyEnv(), ...githubAuthConfigEnv(), ...extra };
 }
 
 function combineOutput(r: GitResult): string {

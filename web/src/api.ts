@@ -6,6 +6,7 @@ import type {
   ResolveConflictInput, ResetInput,
   ReposResponse, RepoCatalogView, PinResult, UnpinResult, ScanState, ScanInput, ScanRootsResult,
   GithubStatus, GithubReposResult, GithubImportInput,
+  RepoInsights,
   SaveInput, SaveResult, UndoSaveInput, UndoSaveResult,
 } from '@shared/types';
 
@@ -106,6 +107,8 @@ export const api = {
   githubRepos: (query = '', page = 1) => get<GithubReposResult>('/api/github/repos', { query, page }),
   githubImport: (input: GithubImportInput) =>
     post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/github/import', input),
+  githubInsights: (repo: string, fresh = false) =>
+    get<RepoInsights>('/api/github/insights', { repo, fresh: fresh ? 1 : undefined }),
   fsList: (path?: string) => get<FsListResult>('/api/fs/list', { path }),
   repoInfo: (repo: string) => get<RepoInfo>('/api/repo/info', { repo }),
   snapshot: (repo: string, fresh = false) =>

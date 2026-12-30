@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitBranch, GitCommitHorizontal, GitMerge, Cloud, Tags, Archive, Wrench, ScrollText, RefreshCw,
   Sun, Moon, FolderGit2, ChevronDown, PenLine, AlertTriangle, FlaskConical, FolderOpen, Menu as MenuIcon,
-  Sparkles,
+  Sparkles, Activity,
 } from 'lucide-react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from './api';
@@ -23,6 +23,7 @@ import StashView from './views/StashView';
 import ConflictsView from './views/ConflictsView';
 import ToolsView from './views/ToolsView';
 import JournalView from './views/JournalView';
+import { InsightsView } from './views/InsightsView';
 import Welcome from './views/Welcome';
 import { SimpleWelcome } from './views/simple/SimpleWelcome';
 import { SimpleApp } from './views/simple/SimpleApp';
@@ -30,6 +31,7 @@ import { SimpleApp } from './views/simple/SimpleApp';
 const VIEW_META: Record<ViewKey, { title: string }> = {
   working: { title: '工作台' },
   history: { title: '提交历史' },
+  insights: { title: '项目数据' },
   branches: { title: '分支' },
   remotes: { title: '远程仓库' },
   tags: { title: '标签' },
@@ -75,6 +77,8 @@ function Shell() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mode, setMode] = useState<'simple' | 'pro'>(getInitialMode);
+  // 刚从 GitHub 导入完成时，打开项目后直接进入「项目数据」页（传一次即清空）。
+  const [insightsFor, setInsightsFor] = useState<string | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -255,8 +259,9 @@ function Shell() {
     window.setTimeout(() => setRefreshing(false), 560);
   };
 
-  const openRepo = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null) => {
+  const openRepo = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null, opts?: { insights?: boolean }) => {
     setDrawerOpen(false);
+    setInsightsFor(opts?.insights ? next.path : null);
     try { localStorage.setItem('gitatlas.repo', next.path); } catch { /* ignore */ }
     withViewTransition('view', () => {
       contentRef.current?.scrollTo(0, 0);
@@ -270,8 +275,8 @@ function Shell() {
       setStatus(nextStatus ?? null);
       setRevision((v) => v + 1);
       setModalOpen(false);
-      // 带着未解决冲突的仓库直接落到冲突解决页，其余落到提交历史。
-      if (modeRef.current === 'pro') setView(prevConflictRef.current ? 'conflicts' : 'history');
+      // 带着未解决冲突的仓库直接落到冲突解决页；GitHub 导入完成落到项目数据；其余落到提交历史。
+      if (modeRef.current === 'pro') setView(opts?.insights ? 'insights' : prevConflictRef.current ? 'conflicts' : 'history');
     });
   }, []);
 
@@ -321,6 +326,7 @@ function Shell() {
       { group: '工作区', items: [
         { key: 'working' as ViewKey, label: '工作台', icon: <PenLine size={15} />, badge: conflicted > 0 ? { text: String(conflicted), cls: 'nav-item__badge--warn' } : dirty > 0 ? { text: String(dirty), cls: '' } : null },
         { key: 'history' as ViewKey, label: '提交历史', icon: <GitCommitHorizontal size={15} />, badge: null },
+        { key: 'insights' as ViewKey, label: '项目数据', icon: <Activity size={15} />, badge: null },
         { key: 'branches' as ViewKey, label: '分支', icon: <GitBranch size={15} />, badge: info && info.branchCount > 0 ? { text: String(info.branchCount), cls: '' } : null },
         { key: 'remotes' as ViewKey, label: '远程', icon: <Cloud size={15} />, badge: info && (info.ahead > 0 || info.behind > 0) ? { text: (info.ahead > 0 ? '↑' + info.ahead + ' ' : '') + (info.behind > 0 ? '↓' + info.behind : ''), cls: 'nav-item__badge--info' } : null },
         { key: 'tags' as ViewKey, label: '标签', icon: <Tags size={15} />, badge: info && info.tagCount > 0 ? { text: String(info.tagCount), cls: '' } : null },
@@ -402,6 +408,8 @@ function Shell() {
           refresh={refresh}
           onOpenRepo={openRepo}
           onEnterPro={enterPro}
+          initialInsights={insightsFor === repo}
+          onInsightsConsumed={() => setInsightsFor(null)}
         />
         {repoSwitcher}
       </>
@@ -577,6 +585,7 @@ function Shell() {
             <div ref={contentRef} className={'content' + (FILL_VIEWS.includes(view) ? ' content--fill' : '')}>
               {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
               {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'insights' && <InsightsView key={repo} repo={repo} revision={revision} />}
               {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
               {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
               {view === 'tags' && <TagsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}

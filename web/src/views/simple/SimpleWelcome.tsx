@@ -10,7 +10,7 @@ import { SimpleCreateModal } from './SimpleCreateModal';
 import { GithubImportModal } from './GithubImportModal';
 
 export function SimpleWelcome({ onOpened, onEnterPro }: {
-  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
+  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null, opts?: { insights?: boolean }) => void;
   onEnterPro: () => void;
 }) {
   const [folderOpen, setFolderOpen] = useState(false);
@@ -58,7 +58,7 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
           </button>
         </div>
 
-        <RepoCatalogPanel onOpened={onOpened} />
+        <RepoCatalogPanel onOpened={onOpened} hideGithubImport />
       </main>
 
       {folderOpen && (
@@ -78,7 +78,7 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
       {githubOpen && (
         <GithubImportModal
           onClose={() => setGithubOpen(false)}
-          onOpened={(repo, status) => { setGithubOpen(false); onOpened(repo, status); }}
+          onOpened={(repo, status, opts) => { setGithubOpen(false); onOpened(repo, status, opts); }}
         />
       )}
     </div>

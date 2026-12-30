@@ -358,6 +358,134 @@ export interface GithubImportInput {
   branch?: string;
 }
 
+// ---------- repo insights（项目数据） ----------
+export interface InsightsRepoMeta {
+  fullName: string;
+  owner: string;
+  name: string;
+  htmlUrl: string;
+  description: string | null;
+  homepage: string | null;
+  private: boolean;
+  fork: boolean;
+  archived: boolean;
+  visibility: string | null;
+  defaultBranch: string;
+  language: string | null;
+  license: string | null;
+  topics: string[];
+  stars: number;
+  forks: number;
+  watchers: number;
+  openIssues: number;
+  sizeKb: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+  pushedAt: string | null;
+}
+
+export interface InsightsLanguage {
+  name: string;
+  bytes: number;
+  percent: number;
+}
+
+export interface InsightsContributor {
+  login: string;
+  avatarUrl: string | null;
+  htmlUrl: string | null;
+  contributions: number;
+}
+
+export interface InsightsWeek {
+  /** 一周的开始（ISO 时间） */
+  weekStart: string;
+  commits: number;
+  additions: number;
+  deletions: number;
+}
+
+export interface InsightsIssueStats {
+  openIssues: number;
+  closedIssues: number;
+  openPrs: number;
+  closedPrs: number;
+}
+
+export interface InsightsRelease {
+  tagName: string;
+  name: string;
+  publishedAt: string | null;
+  htmlUrl: string | null;
+  prerelease: boolean;
+}
+
+export interface InsightsCommit {
+  sha: string;
+  subject: string;
+  author: string;
+  date: string | null;
+}
+
+export interface InsightsBranch {
+  name: string;
+  headSha: string;
+  subject: string;
+  updatedAt: string | null;
+  isCurrent: boolean;
+}
+
+export interface GithubInsights {
+  meta: InsightsRepoMeta;
+  languages: InsightsLanguage[];
+  contributors: InsightsContributor[];
+  weeks: InsightsWeek[];
+  issues: InsightsIssueStats | null;
+  releases: InsightsRelease[];
+  /** 代码增删（code_frequency）是否可用；false 时周图只展示提交次数。 */
+  hasCodeFrequency: boolean;
+}
+
+export interface LocalContributor {
+  name: string;
+  email: string;
+  commits: number;
+}
+
+export interface LocalInsights {
+  commits: number;
+  branches: number;
+  tags: number;
+  contributors: number;
+  files: number;
+  /** 当前 HEAD 里所有文本/二进制文件的总字节数（近似值）。 */
+  historyBytes: number;
+  firstCommitAt: string | null;
+  lastCommitAt: string | null;
+  branchesList: InsightsBranch[];
+  tagsList: string[];
+  recentCommits: InsightsCommit[];
+  contributorsList: LocalContributor[];
+  weeks: InsightsWeek[];
+  languages: InsightsLanguage[];
+}
+
+export interface RepoInsights {
+  repo: string;
+  name: string;
+  branch: string | null;
+  headSha: string | null;
+  githubFullName: string | null;
+  github: GithubInsights | null;
+  local: LocalInsights;
+  /** 整体取不到 GitHub 数据时的原因；未登录/无 GitHub 远端时为 null。 */
+  githubError: string | null;
+  /** 部分数据源失败的提示（页面仍展示其余数据）。 */
+  warnings: string[];
+  fetchedAt: string;
+  cached: boolean;
+}
+
 // ---------- atomic save / undo-save ----------
 export interface SaveInput {
   repo: string;

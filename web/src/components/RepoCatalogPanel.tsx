@@ -58,15 +58,17 @@ function entryTime(entry: CatalogEntry): number | null {
 }
 
 export interface RepoCatalogPanelProps {
-  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
+  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null, opts?: { insights?: boolean }) => void;
   store?: RepoCatalogStore;
+  /** 隐藏面板头部的「GitHub 导入」按钮（极简欢迎页已在主操作区提供同一入口）。 */
+  hideGithubImport?: boolean;
 }
 
 /**
  * 本地项目目录面板：固定/最近/扫描发现统一列出，可搜索、筛选、置顶、打开与重新扫描。
  * 欢迎页极简/专业模式共用；状态与扫描生命周期在 RepoCatalogStore，本组件只管交互与呈现。
  */
-export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCatalogPanelProps) {
+export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithubImport = false }: RepoCatalogPanelProps) {
   const snap = useRepoCatalog(store);
   const [text, setText] = useState('');
   const [filter, setFilter] = useState<CatalogFilter>('all');
@@ -242,16 +244,18 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
           {snap.loaded && <span className="cat-head__count">{entries.length}</span>}
         </h2>
         <div className="cat-head__actions">
-          <button
-            type="button"
-            className="cat-scan cat-gh"
-            onClick={() => setGhOpen(true)}
-            aria-label="从 GitHub 导入项目"
-            title="从 GitHub 导入项目"
-          >
-            <Github size={12} aria-hidden="true" />
-            <span>GitHub 导入</span>
-          </button>
+          {!hideGithubImport && (
+            <button
+              type="button"
+              className="cat-scan cat-gh"
+              onClick={() => setGhOpen(true)}
+              aria-label="从 GitHub 导入项目"
+              title="从 GitHub 导入项目"
+            >
+              <Github size={12} aria-hidden="true" />
+              <span>GitHub 导入</span>
+            </button>
+          )}
           <button
             type="button"
             className="cat-scan"
@@ -538,7 +542,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
     {ghOpen && (
       <GithubImportModal
         onClose={() => setGhOpen(false)}
-        onOpened={(repo, status) => { setGhOpen(false); onOpened(repo, status); }}
+        onOpened={(repo, status, opts) => { setGhOpen(false); onOpened(repo, status, opts); }}
       />
     )}
     </>

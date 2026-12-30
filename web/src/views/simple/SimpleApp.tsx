@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import {
-  AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
+  Activity, AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
   FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Sparkles, Tag, Wrench,
 } from 'lucide-react';
 import { api } from '../../api';
@@ -14,11 +14,12 @@ import { SimpleTimeline } from './SimpleTimeline';
 import { SimpleConflictPanel } from './SimpleConflictPanel';
 import { SimpleBranchPanel } from './SimpleBranchPanel';
 import { SimpleConnectModal } from './SimpleConnectModal';
+import { InsightsView } from '../InsightsView';
 import { operationWord, plainError, type PlainError, type SimpleViewProps } from './shared';
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
-export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }: {
+export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, initialInsights, onInsightsConsumed }: {
   repo: string;
   info: RepoInfo;
   status: WorktreeStatus | null;
@@ -26,6 +27,8 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
   refresh: () => void;
   onOpenRepo: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
   onEnterPro: (view?: ViewKey) => void;
+  initialInsights?: boolean;
+  onInsightsConsumed?: () => void;
 }) {
   const [branchOpen, setBranchOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -34,6 +37,7 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<PlainError | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [insightsOpen, setInsightsOpen] = useState(!!initialInsights);
   const refreshTimer = useRef<number | null>(null);
 
   useEffect(() => () => {
@@ -45,6 +49,18 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
     const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // 消费一次「导入完成 → 打开项目数据」标记，之后切模式或返回工作台不会再次自动打开。
+  useEffect(() => {
+    if (initialInsights) onInsightsConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function openInsights() {
+    setError(null);
+    setNotice(null);
+    setInsightsOpen(true);
+  }
 
   function showNotice(text: string, tone: 'ok' | 'warn' = 'ok') {
     setError(null);
@@ -248,11 +264,22 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
             >
               <RefreshCw size={15} className={refreshing ? 'sm-spin' : undefined} />
             </button>
+            <button
+              type="button"
+              className={`sm-icon-btn${insightsOpen ? ' sm-icon-btn--active' : ''}`}
+              onClick={() => { if (insightsOpen) setInsightsOpen(false); else openInsights(); }}
+              aria-label={insightsOpen ? '返回工作台' : '项目数据'}
+              aria-pressed={insightsOpen}
+              title={insightsOpen ? '返回工作台' : '项目数据'}
+            >
+              <Activity size={15} />
+            </button>
             <Menu
               align="right"
               label="更多"
               trigger={<MoreHorizontal size={16} />}
               items={[
+                { label: '项目数据', icon: <Activity size={14} />, onClick: openInsights },
                 { label: '打开另一个项目', icon: <FolderOpen size={14} />, onClick: openSwitcher },
                 'sep',
                 { label: '切换分支', icon: <GitBranch size={14} />, disabled: branchLocked, onClick: () => setBranchOpen(true) },
@@ -273,6 +300,10 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
 
       <main className="sm-main" id="sm-main">
         <div className="sm-container">
+          {insightsOpen ? (
+            <InsightsView repo={repo} revision={revision} onBack={() => setInsightsOpen(false)} />
+          ) : (
+          <>
           {notice && (
             <div className={`sm-notice sm-notice--${notice.tone}`} role="status">
               {notice.tone === 'ok' ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
@@ -292,6 +323,8 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }:
           )}
 
           <SimpleTimeline repo={repo} revision={revision} />
+          </>
+          )}
         </div>
       </main>
 
