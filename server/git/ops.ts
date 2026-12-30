@@ -570,8 +570,30 @@ function planCommitMessage(c: RebasePlanCommit): string {
   return body ? `${subj}\n\n${body}` : subj;
 }
 
+/** 没有显式给 base 时自动推导交互式 rebase 的基线：优先上游分叉点（且不等于 HEAD），其次 main / master。 */
+async function autoRebaseBase(repo: string): Promise<string> {
+  const headRes = await runGit(repo, ['rev-parse', '--verify', '-q', 'HEAD'], { silent: true });
+  if (headRes.code !== 0) throw badRequest('当前仓库还没有任何提交，无法 rebase');
+  const headSha = headRes.stdout.trim();
+  const upRes = await runGit(repo, ['rev-parse', '--verify', '-q', '@{u}'], { silent: true });
+  const candidates: string[] = [];
+  if (upRes.code === 0) candidates.push(upRes.stdout.trim());
+  for (const name of ['main', 'master', 'origin/main', 'origin/master']) candidates.push(name);
+  for (const cand of candidates) {
+    const mb = await runGit(repo, ['merge-base', 'HEAD', cand], { silent: true });
+    if (mb.code !== 0) continue;
+    const base = mb.stdout.trim();
+    if (base && base !== headSha) return base;
+  }
+  if (upRes.code === 0) {
+    throw badRequest('当前分支没有领先于上游的本地提交，无需交互式 rebase（可在下方手动填写基线）');
+  }
+  throw badRequest('无法自动推导 rebase 基线（没有上游分支，也没有 main / master），请手动填写基线');
+}
+
 export async function rebasePlan(repo: string, baseInput: unknown): Promise<{ base: string; commits: RebasePlanCommit[] }> {
-  const base = safeRef(baseInput, 'base');
+  const rawBase = typeof baseInput === 'string' ? baseInput.trim() : '';
+  const base = rawBase ? safeRef(rawBase, 'base') : await autoRebaseBase(repo);
   const fmt = '%H%x00%h%x00%s%x00%b%x00%an%x00%aI%x1e';
   const out = await git(repo, ['log', '--reverse', '--topo-order', `--format=${fmt}`, `${base}..HEAD`]);
   const commits: RebasePlanCommit[] = [];
@@ -615,9 +637,9 @@ const MESSAGE_EDITOR_SOURCE = [
 ].join('\n');
 
 export async function rebaseInteractive(repo: string, input: { base?: unknown; steps?: unknown }): Promise<OpResult> {
-  const base = safeRef(input.base, 'base');
   if (!Array.isArray(input.steps) || input.steps.length === 0) throw badRequest('steps 不能为空');
-  const plan = await rebasePlan(repo, base);
+  const plan = await rebasePlan(repo, input.base);
+  const base = plan.base;
   const byFull = new Map<string, RebasePlanCommit>();
   for (const c of plan.commits) byFull.set(c.sha, c);
 

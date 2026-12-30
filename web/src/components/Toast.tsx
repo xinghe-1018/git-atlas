@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 type ToastKind = 'success' | 'error' | 'info';
@@ -79,12 +79,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const api: ToastApi = {
+  // 稳定引用：toast 状态变化时不能让所有使用 useToast 的视图重跑依赖它的 effect（否则一次提示会引发整页重新请求）。
+  const api = useMemo<ToastApi>(() => ({
     push,
     success: (m, d) => push('success', m, d),
     error: (m, d) => push('error', m, d),
     info: (m, d) => push('info', m, d),
-  };
+  }), [push]);
 
   return (
     <Ctx.Provider value={api}>

@@ -3,25 +3,15 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git, runGit } from './exec.ts';
-import { HttpError, badRequest, notFound } from '../errors.ts';
-import type { FsListResult, OperationState, RecentRepo, RemoteInfo, RepoInfo } from '../../shared/types.ts';
+import { HttpError, badRequest } from '../errors.ts';
+import type { FsListResult, RecentRepo, RepoInfo, WorktreeStatus } from '../../shared/types.ts';
+import { normPath, samePath, isDir, pathExists, resolveRepoPaths, detectOperation } from './repo-paths.ts';
+import { getSnapshot, freshSnapshot } from './session.ts';
 
 const STATE_DIR = process.env.GIT_ATLAS_HOME || path.join(os.homedir(), '.git-atlas');
 const REGISTRY_FILE = path.join(STATE_DIR, 'repos.json');
 
-export function normPath(p: string): string {
-  return path.resolve(p);
-}
-
-export function samePath(a: string, b: string): boolean {
-  const x = normPath(a);
-  const y = normPath(b);
-  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
-}
-
-function isDir(p: string): boolean {
-  try { return fs.statSync(p).isDirectory(); } catch { return false; }
-}
+export { normPath, samePath, isDir, pathExists, detectOperation };
 
 function readRegistry(): RecentRepo[] {
   try {
@@ -57,7 +47,7 @@ export function forgetRepo(repoPath: string): void {
   writeRegistry(readRegistry().filter((r) => !samePath(r.path, p)));
 }
 
-/** 校验并返回仓库根目录（绝对路径）。只允许已登记的仓库。 */
+/** 校验并返回仓库根目录（绝对路径）。只允许已登记的仓库；纯文件系统校验，不启动 git。 */
 export async function requireRepo(repoPath: unknown): Promise<string> {
   if (typeof repoPath !== 'string' || repoPath.trim() === '') {
     throw badRequest('缺少 repo 参数（仓库路径）');
@@ -70,157 +60,60 @@ export async function requireRepo(repoPath: unknown): Promise<string> {
   if (!registered) {
     throw new HttpError(400, '该仓库尚未在 GitAtlas 中打开，请先打开仓库', { code: 'REPO_NOT_OPEN' });
   }
-  // 校验它确实是一个 git 仓库（工作树根）
+  if (resolveRepoPaths(p)) return p;
+  // 已登记路径的 .git 暂不可直接解析（例如登记的是仓库内子目录）：退回 git 解析一次
   const r = await runGit(p, ['rev-parse', '--show-toplevel'], { silent: true });
   if (r.code !== 0) {
     throw badRequest(`不是有效的 Git 仓库：${p}`, r.stderr.trim());
   }
-  return p;
+  const top = normPath(r.stdout.trim());
+  if (!resolveRepoPaths(top)) throw badRequest(`不是有效的 Git 仓库：${p}`);
+  if (!samePath(top, p)) rememberRepo(top);
+  return top;
 }
 
 export async function getTopLevel(p: string): Promise<string> {
+  const paths = resolveRepoPaths(normPath(p));
+  if (paths) return paths.top;
   const out = await git(p, ['rev-parse', '--show-toplevel']);
   return normPath(out.trim());
 }
 
 export async function getGitDir(repo: string): Promise<string> {
+  const paths = resolveRepoPaths(normPath(repo));
+  if (paths) return paths.gitDir;
   const out = await git(repo, ['rev-parse', '--absolute-git-dir']);
   return normPath(out.trim());
 }
 
-async function exists(p: string): Promise<boolean> {
-  try { await fsp.access(p); return true; } catch { return false; }
-}
-
-export async function detectOperation(gitDir: string): Promise<OperationState | null> {
-  if (await exists(path.join(gitDir, 'rebase-merge'))) {
-    const interactive = await exists(path.join(gitDir, 'rebase-merge', 'interactive'));
-    let step: number | undefined;
-    let total: number | undefined;
-    try {
-      const msgnum = (await fsp.readFile(path.join(gitDir, 'rebase-merge', 'msgnum'), 'utf8')).trim();
-      const end = (await fsp.readFile(path.join(gitDir, 'rebase-merge', 'end'), 'utf8')).trim();
-      if (msgnum) step = Number(msgnum);
-      if (end) total = Number(end);
-    } catch { /* ignore */ }
-    return { type: 'rebase', label: interactive ? '交互式变基进行中' : '变基进行中', step, total };
-  }
-  if (await exists(path.join(gitDir, 'rebase-apply'))) {
-    const applying = await exists(path.join(gitDir, 'rebase-apply', 'applying'));
-    return { type: applying ? 'am' : 'rebase', label: applying ? 'git am 应用补丁中' : '变基进行中' };
-  }
-  if (await exists(path.join(gitDir, 'MERGE_HEAD'))) {
-    return { type: 'merge', label: '合并冲突待解决' };
-  }
-  if (await exists(path.join(gitDir, 'CHERRY_PICK_HEAD'))) {
-    return { type: 'cherry-pick', label: '挑拣提交待解决' };
-  }
-  if (await exists(path.join(gitDir, 'REVERT_HEAD'))) {
-    return { type: 'revert', label: '回退提交待解决' };
-  }
-  return null;
-}
-
-async function parseRemotes(repo: string): Promise<RemoteInfo[]> {
-  const r = await runGit(repo, ['remote', '-v'], { silent: true });
-  if (r.code !== 0) return [];
-  const map = new Map<string, RemoteInfo>();
-  for (const line of r.stdout.split(/\r?\n/)) {
-    const m = /^(\S+)\t(.+?) \((fetch|push)\)$/.exec(line.trim());
-    if (!m) continue;
-    const [, name, url, kind] = m;
-    let info = map.get(name);
-    if (!info) { info = { name, fetchUrl: '', pushUrl: '' }; map.set(name, info); }
-    if (kind === 'fetch') info.fetchUrl = url; else info.pushUrl = url;
-  }
-  return [...map.values()];
-}
-
-async function optionalOutput(repo: string, args: string[]): Promise<string | null> {
-  const r = await runGit(repo, args, { silent: true });
-  if (r.code !== 0) return null;
-  const t = r.stdout.trim();
-  return t === '' ? null : t;
-}
-
 export async function repoInfo(repoPath: string): Promise<RepoInfo> {
-  const repo = normPath(repoPath);
-  const [topOut, gitDirOut] = await Promise.all([
-    git(repo, ['rev-parse', '--show-toplevel']),
-    git(repo, ['rev-parse', '--absolute-git-dir']),
-  ]);
-  const top = normPath(topOut.trim());
-  const gitDir = normPath(gitDirOut.trim());
-
-  const branchRaw = await optionalOutput(top, ['symbolic-ref', '--short', '-q', 'HEAD']);
-  const headSha = await optionalOutput(top, ['rev-parse', '--verify', '-q', 'HEAD']);
-  const detached = branchRaw === null && headSha !== null;
-  const branch = branchRaw ?? null;
-
-  let upstream: string | null = null;
-  let ahead = 0;
-  let behind = 0;
-  if (branch) {
-    upstream = await optionalOutput(top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-    if (upstream) {
-      const counts = await optionalOutput(top, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
-      if (counts) {
-        const [a, b] = counts.split(/\s+/).map(Number);
-        ahead = Number.isFinite(a) ? a : 0;
-        behind = Number.isFinite(b) ? b : 0;
-      }
-    }
-  }
-
-  const [remotes, userName, userEmail, operation, stashOut, branchesOut, tagsOut, lastOut] = await Promise.all([
-    parseRemotes(top),
-    optionalOutput(top, ['config', '--get', 'user.name']),
-    optionalOutput(top, ['config', '--get', 'user.email']),
-    detectOperation(gitDir),
-    optionalOutput(top, ['stash', 'list', '--format=%gd']),
-    optionalOutput(top, ['for-each-ref', '--format=%(refname)', 'refs/heads']),
-    optionalOutput(top, ['for-each-ref', '--format=%(refname)', 'refs/tags']),
-    optionalOutput(top, ['log', '-1', '--format=%H%x00%s%x00%cI%x00%an']),
-  ]);
-
-  let lastCommit: RepoInfo['lastCommit'] = null;
-  if (lastOut) {
-    const [sha, subject, date, author] = lastOut.split('\0');
-    if (sha) lastCommit = { sha, subject: subject || '', date: date || '', author: author || '' };
-  }
-  const bisectActive = await exists(path.join(gitDir, 'BISECT_LOG'));
-
-  return {
-    path: top,
-    name: path.basename(top),
-    gitDir,
-    branch,
-    detached,
-    headSha,
-    isEmpty: headSha === null,
-    upstream,
-    ahead,
-    behind,
-    remotes,
-    user: { name: userName || '', email: userEmail || '' },
-    operation,
-    bisectActive,
-    stashCount: stashOut ? stashOut.split(/\r?\n/).filter(Boolean).length : 0,
-    branchCount: branchesOut ? branchesOut.split(/\r?\n/).filter(Boolean).length : 0,
-    tagCount: tagsOut ? tagsOut.split(/\r?\n/).filter(Boolean).length : 0,
-    lastCommit,
-  };
+  return (await getSnapshot(repoPath)).repo;
 }
 
-export async function openRepo(inputPath: unknown): Promise<RepoInfo> {
+export interface OpenRepoResult { repo: RepoInfo; status: WorktreeStatus }
+
+async function resolveOpenTop(inputPath: unknown): Promise<string> {
   if (typeof inputPath !== 'string' || inputPath.trim() === '') throw badRequest('请输入仓库路径');
   const p = normPath(inputPath.trim());
   if (!isDir(p)) throw badRequest(`目录不存在：${p}`);
+  if (resolveRepoPaths(p)) return p;
   const r = await runGit(p, ['rev-parse', '--show-toplevel'], { silent: true });
   if (r.code !== 0) throw badRequest('该目录不是 Git 仓库（未找到 .git）', r.stderr.trim());
   const top = normPath(r.stdout.trim());
+  if (!resolveRepoPaths(top)) throw badRequest('该目录不是 Git 仓库（未找到 .git）');
+  return top;
+}
+
+/** 打开仓库并返回首屏快照（/api/repos/open 使用）。 */
+export async function openRepoWithStatus(inputPath: unknown): Promise<OpenRepoResult> {
+  const top = await resolveOpenTop(inputPath);
   rememberRepo(top);
-  return repoInfo(top);
+  const status = await freshSnapshot(top);
+  return { repo: status.repo, status };
+}
+
+export async function openRepo(inputPath: unknown): Promise<RepoInfo> {
+  return (await openRepoWithStatus(inputPath)).repo;
 }
 
 export async function initRepo(input: { path?: string; bare?: boolean; initialBranch?: string }): Promise<RepoInfo> {
@@ -237,7 +130,7 @@ export async function initRepo(input: { path?: string; bare?: boolean; initialBr
   const r = await runGit(p, args, { timeoutMs: 60_000 });
   if (r.code !== 0) throw new HttpError(422, r.stderr.trim() || '初始化仓库失败', { code: 'GIT_FAILED', detail: r.stderr, command: r.command });
   rememberRepo(p);
-  return repoInfo(p);
+  return (await freshSnapshot(p)).repo;
 }
 
 export async function cloneRepo(input: { url?: string; path?: string; branch?: string }): Promise<RepoInfo> {
@@ -255,7 +148,7 @@ export async function cloneRepo(input: { url?: string; path?: string; branch?: s
   const r = await runGit(os.homedir(), args, { timeoutMs: 300_000 });
   if (r.code !== 0) throw new HttpError(422, r.stderr.trim().split(/\r?\n/)[0] || '克隆失败', { code: 'GIT_FAILED', detail: r.stderr, command: r.command });
   rememberRepo(dest);
-  return repoInfo(dest);
+  return (await freshSnapshot(dest)).repo;
 }
 
 async function dirIsRepo(dir: string): Promise<boolean> {
@@ -302,5 +195,3 @@ export function safeRef(v: unknown, field = 'ref'): string {
   if (/[\0\n\r]/.test(s)) throw badRequest(`无效的 ${field}`);
   return s;
 }
-
-export { exists as pathExists, isDir };

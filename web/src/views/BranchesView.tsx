@@ -43,6 +43,7 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
   const local = data?.local ?? [];
   const remote = data?.remote ?? [];
   const current = data?.current ?? info.branch;
+  const localNames = useMemo(() => new Set(local.map((b) => b.name)), [local]);
   const list = tab === 'local' ? local : remote;
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -192,8 +193,8 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
                   <div className="list-row__actions">
                     {busy && <Spinner size={13} />}
                     {!isCurrent && (
-                      <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => void checkout(b)} title={b.isRemote ? '检出并跟踪该远程分支' : '切换到该分支'}>
-                        {b.isRemote ? '检出跟踪' : '检出'}
+                      <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => void checkout(b)} title={b.isRemote ? (localNames.has(b.name.replace(/^[^/]+\//, '')) ? '本地已有同名分支，点击切换到它' : '检出并跟踪该远程分支') : '切换到该分支'}>
+                        {b.isRemote ? (localNames.has(b.name.replace(/^[^/]+\//, '')) ? '检出' : '检出跟踪') : '检出'}
                       </button>
                     )}
                     {!b.isRemote && !isCurrent && (

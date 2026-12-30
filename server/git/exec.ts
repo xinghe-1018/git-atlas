@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { HttpError, firstLine } from '../errors.ts';
 import type { JournalEntry } from '../../shared/types.ts';
+import { bumpRepoVersion } from './repo-version.ts';
 
 const MAX_JOURNAL = 500;
 const journal: JournalEntry[] = [];
@@ -138,9 +139,11 @@ export async function runGit(repo: string, args: string[], opts: GitRunOptions =
       clearTimeout(timer);
       const durationMs = Date.now() - started;
       const command = formatCommand(args);
+      const mutating = isMutating(args);
+      if (mutating) bumpRepoVersion(repo);
       const entry: JournalEntry = {
         id: ++journalSeq, time: new Date().toISOString(), repo, command,
-        mutating: isMutating(args), exitCode: 127, durationMs, stdout: '', stderr: String(err.message || err),
+        mutating, exitCode: 127, durationMs, stdout: '', stderr: String(err.message || err),
       };
       if (!opts.silent) pushJournal(entry);
       resolve({ stdout: '', stderr: String(err.message || err), code: 127, command, durationMs });
@@ -155,12 +158,16 @@ export async function runGit(repo: string, args: string[], opts: GitRunOptions =
       if (timedOut) finalErr += (finalErr ? '\n' : '') + `操作超时（${Math.round(timeoutMs / 1000)}s）`;
       const command = formatCommand(args);
       const exitCode = timedOut ? 124 : (code ?? 1);
+      const mutating = isMutating(args);
+      if (mutating) bumpRepoVersion(repo);
       if (!opts.silent) {
+        const clipped = stdout.length > 20000 || finalErr.length > 20000;
         pushJournal({
           id: ++journalSeq, time: new Date().toISOString(), repo, command,
-          mutating: isMutating(args), exitCode, durationMs,
+          mutating, exitCode, durationMs,
           stdout: stdout.length > 20000 ? stdout.slice(0, 20000) + '\n…(截断)' : stdout,
           stderr: finalErr.length > 20000 ? finalErr.slice(0, 20000) + '\n…(截断)' : finalErr,
+          ...(clipped ? { outputTruncated: true } : {}),
         });
       }
       resolve({ stdout, stderr: finalErr, code: exitCode, command, durationMs });
@@ -181,6 +188,10 @@ function pushJournal(entry: JournalEntry): void {
 export function getJournal(repo?: string, limit = 200): JournalEntry[] {
   const list = repo ? journal.filter((e) => samePath(e.repo, repo)) : journal;
   return list.slice(-limit).reverse();
+}
+
+export function getJournalEntry(id: number): JournalEntry | undefined {
+  return journal.find((e) => e.id === id);
 }
 
 export function clearJournal(): void {

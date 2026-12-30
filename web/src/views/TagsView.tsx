@@ -77,6 +77,13 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
   };
 
   const openPush = (t: TagInfo | 'all') => {
+    // 只有一个远端时无需选择，直接推送；多个远端才弹窗挑选。
+    if (remotes.length === 1) {
+      const r = remotes[0].name;
+      void run('push:' + (t === 'all' ? '*' : t.name), () => api.pushTag(repo, r, t === 'all' ? undefined : t.name),
+        t === 'all' ? '已推送全部标签到 ' + r : '已推送标签 ' + t.name + ' 到 ' + r, '推送标签失败');
+      return;
+    }
     setPushTarget(t);
     setPushRemote(info.upstream ? info.upstream.split('/')[0] : (remotes[0]?.name || ''));
   };
@@ -100,7 +107,9 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
         </div>
         <span className="spacer" />
         <button type="button" className="btn btn--sm" onClick={() => { refresh(); void load(); }}><RefreshCw size={13} /> 刷新</button>
-        <button type="button" className="btn btn--sm" onClick={() => openPush('all')} disabled={remotes.length === 0 || !tags || tags.length === 0} title="git push <remote> --tags"><Upload size={13} /> 推送全部标签…</button>
+        <button type="button" className="btn btn--sm" onClick={() => openPush('all')} disabled={remotes.length === 0 || !tags || tags.length === 0 || busy !== null} title={remotes.length === 1 ? 'git push ' + remotes[0].name + ' --tags' : '选择目标远端并推送全部标签'}>
+          {busy === 'push:*' ? <Spinner size={12} /> : <Upload size={13} />} {remotes.length === 1 ? '推送全部标签' : '推送全部标签…'}
+        </button>
         <button type="button" className="btn btn--primary btn--sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建标签</button>
       </div>
 
@@ -141,14 +150,14 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
                 </div>
                 <div className="list-row__actions">
                   <CopyButton text={t.name} label="标签名" />
-                  <button type="button" className="btn btn--sm" disabled={remotes.length === 0 || busy !== null} onClick={() => openPush(t)} title={'推送标签 ' + t.name}><Upload size={13} /> 推送</button>
+                  <button type="button" className="btn btn--sm" disabled={remotes.length === 0 || busy !== null} onClick={() => openPush(t)} title={'推送标签 ' + t.name}>{busy === 'push:' + t.name ? <Spinner size={12} /> : <Upload size={13} />} 推送</button>
                   <Menu
                     label={'标签 ' + t.name + ' 的更多操作'}
                     trigger={<MoreHorizontal size={14} />}
                     items={[
                       { label: '复制标签名', icon: <CopyIcon size={13} />, onClick: () => { void copyText(t.name); toast.success('已复制标签名'); } },
                       { label: '复制完整 SHA', icon: <CopyIcon size={13} />, onClick: () => { void copyText(t.sha); toast.success('已复制完整 SHA'); } },
-                      { label: '推送到远端…', icon: <Upload size={13} />, disabled: remotes.length === 0, onClick: () => openPush(t) },
+                      { label: remotes.length === 1 ? '推送到 ' + remotes[0].name : '推送到远端…', icon: <Upload size={13} />, disabled: remotes.length === 0, onClick: () => openPush(t) },
                       ...(remotes.length > 0 ? remotes.map((r) => ({
                         label: '删除本地与远端标签（' + r.name + '）', icon: <Cloud size={13} />, danger: true, onClick: () => void delBoth(t, r.name),
                       })) : []),

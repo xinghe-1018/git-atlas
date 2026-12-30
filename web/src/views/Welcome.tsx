@@ -3,14 +3,14 @@ import {
   FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, AlertTriangle, GitBranch, GitMerge,
   GitCommitHorizontal, Layers, Map, History, Sparkles, ArrowRight,
 } from 'lucide-react';
-import type { RecentRepo, RepoInfo } from '@shared/types';
+import type { RecentRepo, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import { useToast } from '../components/Toast';
 import { RepoModal, type RepoModalMode } from '../components/RepoModal';
 import { Spinner, EmptyState } from '../components/ui';
 import { relTime } from '../lib/format';
 
-export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo) => void }) {
+export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void }) {
   const toast = useToast();
   const [recent, setRecent] = useState<RecentRepo[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -34,7 +34,7 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo) => vo
     setOpening(r.path);
     try {
       const res = await api.openRepo(r.path);
-      onOpened(res.repo);
+      onOpened(res.repo, res.status);
     } catch (e) {
       toast.error('打开仓库失败', errorDetail(e) || errorText(e));
       void load();
@@ -140,14 +140,14 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo) => vo
       </div>
 
       <div className="welcome-foot">
-        <Sparkles size={13} /> 所有操作都在本机执行真实的 Git 命令；所有写操作都会先确认或可在「操作日志」里追溯。界面内不执行任意 shell 命令。
+        <Sparkles size={13} /> 所有操作都在本机执行真实的 Git 命令，并写入「操作日志」可追溯；丢弃更改、删除分支 / 标签等不可逆操作会先弹窗确认，暂存、提交等可恢复的写操作直接执行。界面内不执行任意 shell 命令。
       </div>
 
       {modal && (
         <RepoModal
           mode={modal}
           onClose={() => setModal(null)}
-          onDone={(repo) => { setModal(null); onOpened(repo); }}
+          onDone={(repo, status) => { setModal(null); onOpened(repo, status); }}
         />
       )}
     </div>

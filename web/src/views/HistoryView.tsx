@@ -3,13 +3,14 @@ import {
   GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag, History as HistoryIcon,
   RefreshCw, X, Copy, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
 } from 'lucide-react';
-import type { BranchInfo, CommitDetail, CommitFile, CommitSummary, LogResult, TagInfo, BlameLine } from '@shared/types';
+import type { CommitDetail, CommitFile, CommitSummary, LogResult, BlameLine } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
 import { layoutGraph, laneColor, type GraphRow } from '../lib/graph';
 import { GraphCell, GRAPH_ROW_H } from '../components/CommitGraph';
 import { DiffView } from '../components/DiffView';
 import { PromptModal } from '../components/PromptModal';
+import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
@@ -28,8 +29,6 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
   const [showMore, setShowMore] = useState(false);
-  const [branches, setBranches] = useState<BranchInfo[]>([]);
-  const [tags, setTags] = useState<TagInfo[]>([]);
 
   const [log, setLog] = useState<LogResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -49,15 +48,6 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
 
   const [prompt, setPrompt] = useState<null | { kind: 'branch' | 'tag'; sha: string }>(null);
   const [busy, setBusy] = useState(false);
-
-  // Load branch/tag options for the ref filter.
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([api.listBranches(repo), api.listTags(repo)])
-      .then(([b, t]) => { if (!cancelled) { setBranches(b.local); setTags(t.tags); } })
-      .catch(() => { /* non-fatal */ });
-    return () => { cancelled = true; };
-  }, [repo, revision]);
 
   // Load the commit page whenever filters or repo state change.
   useEffect(() => {
@@ -82,6 +72,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
 
   const commits = log?.commits ?? [];
   const graph = useMemo(() => layoutGraph(commits), [commits]);
+  const headSha = log?.headSha ?? info.headSha;
 
   const loadMore = async () => {
     if (!log || loadingMore) return;
@@ -221,9 +212,6 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
       if (prompt.kind === 'branch') {
         const res = await api.createBranch(repo, { name: v, startPoint: prompt.sha, checkout: false });
         toast.success('已创建分支 ' + v, res.message || undefined);
-      } else {
-        const res = await api.createTag(repo, { name: v, target: prompt.sha });
-        toast.success('已创建标签 ' + v, res.message || undefined);
       }
       setPrompt(null);
       refresh();
@@ -260,8 +248,8 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
               <select className="select select--sm" value={draft.ref} onChange={(e) => { const ref = e.target.value; setDraft((d) => ({ ...d, ref })); setFilters((f) => ({ ...f, ref })); }} aria-label="按引用筛选">
                 <option value="all">所有引用</option>
                 {info.branch && <option value={info.branch}>当前分支 · {info.branch}</option>}
-                {branches.filter((b) => b.name !== info.branch).map((b) => <option key={b.name} value={b.name}>分支 · {b.name}</option>)}
-                {tags.map((t) => <option key={t.name} value={t.name}>标签 · {t.name}</option>)}
+                {(info.branchNames ?? []).filter((b) => b !== info.branch).map((b) => <option key={b} value={b}>分支 · {b}</option>)}
+                {(info.tagNames ?? []).map((t) => <option key={t} value={t}>标签 · {t}</option>)}
               </select>
             </div>
             <button type="button" className="btn btn--sm btn--primary" onClick={applyDraft}><Search size={13} /> 查询</button>
@@ -305,7 +293,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
                     >
                       <div className="hist-row__graph" style={{ width: graphWidth, flex: '0 0 ' + graphWidth + 'px' }}>
-                        <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === log?.headSha} selected={selectedSha === c.sha} />
+                        <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === headSha} selected={selectedSha === c.sha} />
                       </div>
                       <div className="hist-row__body">
                         <div className="hist-row__top">
@@ -444,18 +432,69 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
         )}
       </section>
 
-      {prompt && (
+      {prompt && prompt.kind === 'branch' && (
         <PromptModal
-          title={prompt.kind === 'branch' ? '在提交 ' + prompt.sha.slice(0, 7) + ' 上创建分支' : '在提交 ' + prompt.sha.slice(0, 7) + ' 上创建标签'}
-          label={prompt.kind === 'branch' ? '分支名称' : '标签名称'}
-          placeholder={prompt.kind === 'branch' ? '例如 feature/login' : '例如 v1.0.0'}
-          confirmLabel={prompt.kind === 'branch' ? '创建分支' : '创建标签'}
-          hint={prompt.kind === 'branch' ? '新分支将指向该提交；不会自动切换过去。' : '将创建轻量标签（未设置说明时）。要创建附注标签请到「标签」页。'}
+          title={'在提交 ' + prompt.sha.slice(0, 7) + ' 上创建分支'}
+          label="分支名称"
+          placeholder="例如 feature/login"
+          confirmLabel="创建分支"
+          hint="新分支将指向该提交；不会自动切换过去。"
           validate={(v) => (!v ? '名称不能为空' : /\s/.test(v) ? '名称不能包含空白字符' : null)}
           onSubmit={submitPrompt}
           onClose={() => setPrompt(null)}
         />
       )}
+      {prompt && prompt.kind === 'tag' && (
+        <TagCommitModal
+          sha={prompt.sha}
+          onClose={() => setPrompt(null)}
+          onCreate={async (name, message) => {
+            const res = await api.createTag(repo, { name, target: prompt.sha, message: message.trim() || undefined });
+            toast.success('已创建' + (message.trim() ? '附注' : '轻量') + '标签 ' + name, res.message || undefined);
+            setPrompt(null);
+            refresh();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function TagCommitModal({ sha, onClose, onCreate }: { sha: string; onClose: () => void; onCreate: (name: string, message: string) => Promise<void> }) {
+  const [name, setName] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const annotated = message.trim().length > 0;
+  const submit = async () => {
+    const n = name.trim();
+    if (!n) { setError('请输入标签名称'); return; }
+    if (/\s/.test(n)) { setError('标签名称不能包含空白字符'); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      await onCreate(n, message);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={'在提交 ' + sha.slice(0, 7) + ' 上创建标签'} icon={<Tag size={15} />} onClose={() => { if (!busy) onClose(); }}
+      footer={<><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy}>{busy && <Spinner size={13} />} 创建标签</button></>}>
+      <div className="form-col">
+        <div className="field">
+          <label className="field__label" htmlFor="hist-tag-name">标签名称</label>
+          <input id="hist-tag-name" className="input input--mono" autoFocus placeholder="例如 v1.0.0" value={name} onChange={(e) => { setName(e.target.value); setError(null); }} onKeyDown={(e) => { if (e.key === 'Enter' && !annotated) void submit(); }} disabled={busy} />
+        </div>
+        <div className="field">
+          <label className="field__label" htmlFor="hist-tag-message">标签说明（可选）</label>
+          <textarea id="hist-tag-message" className="textarea" rows={3} placeholder="留空 = 轻量标签；填写后 = 附注标签（git tag -a -m）" value={message} onChange={(e) => { setMessage(e.target.value); setError(null); }} disabled={busy} />
+          <div className="field__hint">{annotated ? '将创建附注标签：记录说明、打标签者与日期，适合正式发布。' : '将创建轻量标签：仅指向该提交的引用。'}</div>
+        </div>
+        {error && <div className="warn-box warn-box--red" style={{ fontSize: 12 }}>{error}</div>}
+      </div>
+    </Modal>
   );
 }

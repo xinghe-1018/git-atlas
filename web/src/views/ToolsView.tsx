@@ -68,7 +68,8 @@ function commitDefaultMessage(c: RebasePlanCommit | undefined): string {
 function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [base, setBase] = useState('HEAD~2');
+  // 留空表示让后端自动选基准（优先上游分叉点，其次 main/master 的 merge-base）。
+  const [base, setBase] = useState('');
   const [commits, setCommits] = useState<RebasePlanCommit[] | null>(null);
   const [steps, setSteps] = useState<RebaseStep[]>([]);
   const [messages, setMessages] = useState<Record<string, string>>({});
@@ -79,7 +80,6 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
 
   const loadPlan = async (b: string) => {
     const v = b.trim();
-    if (!v) { setError('请输入基准提交（如 HEAD~2 或某个提交 SHA）'); setCommits(null); return; }
     setLoading(true); setError(null); setOutput(null);
     try {
       const res = await api.rebasePlan(repo, v);
@@ -193,8 +193,9 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
           <div className="inline-form">
             <div className="field" style={{ maxWidth: 340 }}>
               <label htmlFor="rebase-base">基准提交（base）</label>
-              <input id="rebase-base" className="input input--sm mono" value={base} onChange={(e) => setBase(e.target.value)} placeholder="HEAD~3 / main / 提交 SHA"
+              <input id="rebase-base" className="input input--sm mono" value={base} onChange={(e) => setBase(e.target.value)} placeholder="留空自动选择 · 或 HEAD~3 / main / 提交 SHA"
                 onKeyDown={(e) => { if (e.key === 'Enter') void loadPlan(base); }} disabled={loading || busy} />
+              <div className="field__hint">留空时自动以上游分叉点（若无上游则 main / master 的 merge-base）为基准；读取后会显示实际使用的基准。</div>
             </div>
             <button type="button" className="btn btn--sm btn--primary" disabled={loading || busy} onClick={() => void loadPlan(base)}>
               {loading ? <Spinner size={13} /> : <RefreshCw size={13} />} 读取提交计划

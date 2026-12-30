@@ -143,7 +143,6 @@ test('cherry-pick, reset, revert', async () => {
   const cp = await ops.cherryPick(repo, { sha: pickedCommit });
   assert.equal(cp.ok, true);
   assert.equal(readRepoFile(repo, 'picked.txt'), 'picked\n');
-  const cpSha = gitSync(repo, ['rev-parse', 'HEAD']).trim();
 
   // soft reset: HEAD moves back to base, picked.txt stays staged
   const soft = await ops.resetBranch(repo, { sha: base, mode: 'soft' });
@@ -159,7 +158,9 @@ test('cherry-pick, reset, revert', async () => {
   const cp2 = await ops.cherryPick(repo, { sha: pickedCommit });
   assert.equal(cp2.ok, true);
   const cpSha2 = gitSync(repo, ['rev-parse', 'HEAD']).trim();
-  assert.notEqual(cpSha2, cpSha);
+  // 同一秒内重放同一提交时 git 的 tree/parent/message/时间戳相同，SHA 可能与第一次相同；断言 HEAD 前进了且父提交是 base。
+  assert.notEqual(cpSha2, base);
+  assert.equal(gitSync(repo, ['rev-parse', 'HEAD^']).trim(), base);
   const revert = await ops.revertCommit(repo, { sha: cpSha2 });
   assert.equal(revert.ok, true);
   assert.ok(!fs.existsSync(path.join(repo, 'picked.txt')));

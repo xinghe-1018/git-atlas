@@ -62,6 +62,13 @@ function Shell() {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const repoRef = useRef<string | null>(null);
   repoRef.current = repo;
+  // 最近一次应用过的快照指纹 / 上一次是否已有冲突（用于轮询去重与冲突自动跳转）。
+  const lastSnapRevRef = useRef<string | null>(null);
+  const prevConflictRef = useRef(false);
+  // openRepo / 手动刷新已经拿到最新快照时，跳过 effect 因 repo/revision 变化而发起的重复 snapshot 请求。
+  const skipSnapEffectRef = useRef(false);
+  // 最近一次拿到快照的时间：页面加载后的 focus/visibility 事件可能立刻触发轮询，短窗口内不重复拉取。
+  const lastSnapAtRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -83,7 +90,18 @@ function Shell() {
       if (last) {
         try {
           const res = await api.openRepo(last);
-          if (!cancelled) { setRepo(res.repo.path); setInfo(res.repo); }
+          if (!cancelled) {
+            const conflicted = (res.status?.counts.conflicted ?? 0) > 0;
+            repoRef.current = res.repo.path;
+            lastSnapRevRef.current = res.status?.revision ?? null;
+            prevConflictRef.current = conflicted;
+            skipSnapEffectRef.current = Boolean(res.status);
+            lastSnapAtRef.current = Date.now();
+            setRepo(res.repo.path);
+            setInfo(res.status?.repo ?? res.repo);
+            setStatus(res.status ?? null);
+            if (conflicted) setView('conflicts');
+          }
         } catch {
           try { localStorage.removeItem('gitatlas.repo'); } catch { /* ignore */ }
         }
@@ -101,64 +119,100 @@ function Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [drawerOpen]);
 
-  const loadState = useCallback(async (silent = false) => {
-    const r = repoRef.current;
-    if (!r) return;
+  /** 应用一次快照：仅当内容指纹变化时更新 info/status；冲突从无到有时自动跳到冲突解决页。 */
+  const applySnapshot = useCallback((r: string, snap: WorktreeStatus, bumpViews: boolean) => {
+    if (repoRef.current !== r) return false;
+    lastSnapAtRef.current = Date.now();
+    const nextRev = snap.revision ?? null;
+    const prevRev = lastSnapRevRef.current;
+    const changed = prevRev === null || nextRev === null || nextRev !== prevRev;
+    const prevConf = prevConflictRef.current;
+    const hasConf = snap.counts.conflicted > 0;
+    prevConflictRef.current = hasConf;
+    if (changed) {
+      lastSnapRevRef.current = nextRev;
+      setInfo(snap.repo);
+      setStatus(snap);
+    }
+    if (!prevConf && hasConf) {
+      withViewTransition('view', () => {
+        contentRef.current?.scrollTo(0, 0);
+        setView((v) => (v === 'conflicts' ? v : 'conflicts'));
+      });
+    }
+    if (bumpViews && changed) setRevision((v) => v + 1);
+    return changed;
+  }, []);
+
+  const loadSnapshot = useCallback(async (r: string, fresh: boolean, bumpViews: boolean, silent: boolean) => {
     try {
-      const [inf, st] = await Promise.all([api.repoInfo(r), api.worktreeStatus(r).catch(() => null)]);
-      if (repoRef.current !== r) return;
-      setInfo(inf);
-      setStatus(st);
+      const snap = await api.snapshot(r, fresh);
+      if (repoRef.current !== r) return false;
+      return applySnapshot(r, snap, bumpViews);
     } catch (e) {
-      if (repoRef.current !== r) return;
-      if (!silent) {
+      if (repoRef.current === r && !silent) {
         toast.error('读取仓库状态失败', errorDetail(e) || errorText(e));
       }
+      return false;
     }
-  }, [toast]);
+  }, [toast, applySnapshot]);
 
-  // Reload info/status whenever repo or revision changes.
+  // 仓库切换或视图调用 refresh()（revision +1）后重新取快照；写操作已 bump 版本号，不会命中旧缓存。
   useEffect(() => {
     if (!repo) { setInfo(null); setStatus(null); return; }
-    void loadState(true);
-  }, [repo, revision, loadState]);
+    if (skipSnapEffectRef.current) { skipSnapEffectRef.current = false; return; }
+    void loadSnapshot(repo, false, false, true);
+  }, [repo, revision, loadSnapshot]);
 
-  // Poll status periodically and on window focus.
+  // 轮询 / 聚焦时拉快照：指纹变化才 bump revision 让视图重载，未变化时不触发渲染。
   useEffect(() => {
     if (!repo) return;
-    const tick = () => { if (document.visibilityState === 'visible') void loadState(true); };
+    const tick = () => {
+      // 刚完成启动/刷新/轮询的 1.2s 内忽略 focus/visibility 的重复触发，避免首屏刚加载完又拉一次 status。
+      if (Date.now() - lastSnapAtRef.current < 1200) return;
+      if (document.visibilityState === 'visible') void loadSnapshot(repo, false, true, true);
+    };
     const id = window.setInterval(tick, 12000);
     window.addEventListener('focus', tick);
     document.addEventListener('visibilitychange', tick);
     return () => { window.clearInterval(id); window.removeEventListener('focus', tick); document.removeEventListener('visibilitychange', tick); };
-  }, [repo, loadState]);
+  }, [repo, loadSnapshot]);
 
   const refresh = useCallback(() => {
     setRevision((v) => v + 1);
-    void loadState(false);
-  }, [loadState]);
+  }, []);
 
   const manualRefresh = async () => {
-    if (refreshing) return;
+    const r = repoRef.current;
+    if (refreshing || !r) return;
     setRefreshing(true);
     setRefreshTick((v) => v + 1);
-    await loadState(false);
-    setRevision((v) => v + 1);
+    const changed = await loadSnapshot(r, true, false, false);
+    // 仅内容有变化时才让视图重载；无变化时只刷一次状态，不产生额外 git 调用与列表闪烁。
+    if (repoRef.current === r && changed) {
+      skipSnapEffectRef.current = true;
+      setRevision((v) => v + 1);
+    }
     window.setTimeout(() => setRefreshing(false), 560);
   };
 
-  const openRepo = useCallback((next: RepoInfo) => {
+  const openRepo = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null) => {
     setDrawerOpen(false);
     try { localStorage.setItem('gitatlas.repo', next.path); } catch { /* ignore */ }
     withViewTransition('view', () => {
       contentRef.current?.scrollTo(0, 0);
+      repoRef.current = next.path;
+      lastSnapRevRef.current = nextStatus?.revision ?? null;
+      prevConflictRef.current = (nextStatus?.counts.conflicted ?? 0) > 0;
+      skipSnapEffectRef.current = Boolean(nextStatus);
+      lastSnapAtRef.current = Date.now();
       setRepo(next.path);
-      setInfo(next);
-      setStatus(null);
+      setInfo(nextStatus?.repo ?? next);
+      setStatus(nextStatus ?? null);
       setRevision((v) => v + 1);
       setModalOpen(false);
-      // Reset to a sensible landing view for the new repository.
-      setView('history');
+      // 带着未解决冲突的仓库直接落到冲突解决页，其余落到提交历史。
+      setView(prevConflictRef.current ? 'conflicts' : 'history');
     });
   }, []);
 
@@ -408,15 +462,15 @@ function Shell() {
             </div>
 
             <div ref={contentRef} className={'content' + (FILL_VIEWS.includes(view) ? ' content--fill' : '')}>
-              {view === 'working' && <WorkingView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'history' && <HistoryView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'tags' && <TagsView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'stash' && <StashView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'conflicts' && <ConflictsView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'tools' && <ToolsView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'journal' && <JournalView key={repo} repo={repo} info={info} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'tags' && <TagsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'stash' && <StashView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'conflicts' && <ConflictsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'tools' && <ToolsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              {view === 'journal' && <JournalView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
             </div>
           </>
         )}

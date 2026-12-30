@@ -186,6 +186,10 @@
 .journal-detail__label { color: var(--faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; margin: 8px 0 2px; font-family: var(--font); }
 .journal-detail__label:first-child { margin-top: 0; }
 .journal-detail__cmd { color: var(--accent-text); word-break: break-all; }
+.journal-detail__out { margin: 0; padding: 8px 10px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto; }
+.journal-detail__loading { display: flex; align-items: center; gap: 6px; color: var(--faint); margin-top: 8px; font-family: var(--font); font-size: 11px; }
+.journal-detail__error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--red); margin-top: 8px; font-family: var(--font); font-size: 11px; }
+.journal-detail__more { margin-top: 8px; color: var(--faint); font-family: var(--font); font-size: 11px; }
 
 /* ---------- Misc ---------- */
 .pill-tabs { display: flex; gap: 4px; flex-wrap: wrap; }

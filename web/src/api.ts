@@ -2,7 +2,7 @@ import type {
   RepoInfo, RecentRepo, FsListResult, OpResult, WorktreeStatus, DiffResult, LogResult, CommitDetail,
   BranchesResult, RemoteInfo, TagInfo, StashEntry, ReflogEntry, ConflictFile, ConflictFileContent,
   OperationState, RebasePlanCommit, RebaseStep, WorktreeInfo, SubmoduleInfo, BisectState, CleanPreview,
-  JournalEntry, BlameLine, CreateBranchInput, MergeInput, PullInput, PushInput, StashPushInput,
+  JournalEntry, JournalSummaryEntry, BlameLine, CreateBranchInput, MergeInput, PullInput, PushInput, StashPushInput,
   ResolveConflictInput, ResetInput,
 } from '@shared/types';
 
@@ -69,14 +69,16 @@ export const api = {
 
   // ---- repos ----
   listRepos: () => get<{ recent: RecentRepo[] }>('/api/repos'),
-  openRepo: (path: string) => post<{ repo: RepoInfo }>('/api/repos/open', { path }),
+  openRepo: (path: string) => post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/open', { path }),
   initRepo: (path: string, initialBranch?: string) =>
-    post<{ repo: RepoInfo }>('/api/repos/init', { path, initialBranch }),
+    post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/init', { path, initialBranch }),
   cloneRepo: (url: string, path: string, branch?: string) =>
-    post<{ repo: RepoInfo }>('/api/repos/clone', { url, path, branch }),
+    post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/clone', { url, path, branch }),
   removeRecent: (path: string) => post<{ ok: true }>('/api/repos/remove-recent', { path }),
   fsList: (path?: string) => get<FsListResult>('/api/fs/list', { path }),
   repoInfo: (repo: string) => get<RepoInfo>('/api/repo/info', { repo }),
+  snapshot: (repo: string, fresh = false) =>
+    get<WorktreeStatus>('/api/repo/snapshot', { repo, fresh: fresh ? 1 : undefined }),
 
   // ---- worktree ----
   worktreeStatus: (repo: string) => get<WorktreeStatus>('/api/worktree/status', { repo }),
@@ -93,7 +95,8 @@ export const api = {
   // ---- history ----
   log: (repo: string, params: { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string } = {}) =>
     get<LogResult>('/api/history/log', { repo, ...params }),
-  commitDetail: (repo: string, sha: string) => get<CommitDetail>('/api/history/commit', { repo, sha }),
+  commitDetail: (repo: string, sha: string, patch = false) =>
+    get<CommitDetail>('/api/history/commit', { repo, sha, patch: patch ? 1 : undefined }),
   fileDiff: (repo: string, sha: string, path: string) =>
     get<{ path: string; unified: string; binary: boolean }>('/api/history/file-diff', { repo, sha, path }),
   blame: (repo: string, path: string, rev?: string) =>
@@ -160,7 +163,7 @@ export const api = {
   markResolved: (repo: string, path: string) => post<OpResult>('/api/conflicts/mark-resolved', { repo, path }),
 
   // ---- advanced ----
-  rebasePlan: (repo: string, base: string) => get<{ base: string; commits: RebasePlanCommit[] }>('/api/advanced/rebase-plan', { repo, base }),
+  rebasePlan: (repo: string, base = '') => get<{ base: string; commits: RebasePlanCommit[] }>('/api/advanced/rebase-plan', { repo, base }),
   rebaseInteractive: (repo: string, base: string, steps: RebaseStep[]) =>
     post<OpResult>('/api/advanced/rebase-interactive', { repo, base, steps }),
   worktrees: (repo: string) => get<{ worktrees: WorktreeInfo[] }>('/api/worktrees', { repo }),
@@ -184,7 +187,8 @@ export const api = {
   reflog: (repo: string, limit = 200) => get<{ entries: ReflogEntry[] }>('/api/reflog', { repo, limit }),
 
   // ---- journal ----
-  journal: (repo?: string, limit = 200) => get<{ entries: JournalEntry[] }>('/api/journal', { repo, limit }),
+  journal: (repo?: string, limit = 200) => get<{ entries: JournalSummaryEntry[] }>('/api/journal', { repo, limit }),
+  journalEntry: (id: number) => get<{ entry: JournalEntry }>('/api/journal/entry', { id }),
   clearJournal: () => request<{ ok: true }>('DELETE', '/api/journal'),
 };
 

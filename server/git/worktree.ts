@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { git, runGit } from './exec.ts';
+import { runGit } from './exec.ts';
+import { rawStatus, parsePorcelainV2 } from './status.ts';
+import { getSnapshot } from './session.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { requireString, safeRef } from './repo.ts';
-import type { DiffResult, FileStatus, OpResult, WorktreeStatus } from '../../shared/types.ts';
+import type { DiffResult, OpResult, WorktreeStatus } from '../../shared/types.ts';
 
 export function toPosix(p: string): string {
   return p.split(path.sep).join('/');
@@ -19,105 +21,11 @@ function normalizeRelPath(p: string): string {
   return rel;
 }
 
-interface ParsedStatus {
-  files: FileStatus[];
-  branch: { oid?: string; head?: string; upstream?: string; ahead?: number; behind?: number };
-}
-
-export function parsePorcelainV2(out: string): ParsedStatus {
-  const tokens = out.split('\0');
-  const files: FileStatus[] = [];
-  const branch: ParsedStatus['branch'] = {};
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (!t) continue;
-    if (t.startsWith('# ')) {
-      if (t.startsWith('# branch.oid ')) branch.oid = t.slice('# branch.oid '.length);
-      else if (t.startsWith('# branch.head ')) branch.head = t.slice('# branch.head '.length);
-      else if (t.startsWith('# branch.upstream ')) branch.upstream = t.slice('# branch.upstream '.length);
-      else if (t.startsWith('# branch.ab ')) {
-        const m = /\+(\d+) -(\d+)/.exec(t);
-        if (m) { branch.ahead = Number(m[1]); branch.behind = Number(m[2]); }
-      }
-      continue;
-    }
-    if (t.startsWith('1 ')) {
-      const parts = t.split(' ');
-      // 1 XY sub mH mI mW hH hI path...
-      const xy = parts[1] || '..';
-      const idx = parts.indexOf(t.split(' ').slice(8).join(' ')); // not reliable for names with spaces; rebuild from fixed field count
-      void idx;
-      const p = parts.slice(8).join(' ');
-      files.push(makeFile(p, xy[0], xy[1]));
-      continue;
-    }
-    if (t.startsWith('2 ')) {
-      const parts = t.split(' ');
-      const xy = parts[1] || '..';
-      const p = parts.slice(9).join(' ');
-      const orig = tokens[i + 1] || '';
-      i += 1;
-      const f = makeFile(p, xy[0], xy[1]);
-      f.origPath = orig;
-      files.push(f);
-      continue;
-    }
-    if (t.startsWith('u ')) {
-      const parts = t.split(' ');
-      const xy = parts[1] || 'UU';
-      const p = parts.slice(10).join(' ');
-      const f = makeFile(p, xy[0], xy[1]);
-      f.conflicted = true;
-      f.staged = false;
-      f.unstaged = false;
-      files.push(f);
-      continue;
-    }
-    if (t.startsWith('? ')) {
-      const p = t.slice(2);
-      files.push({ path: p, indexCode: '?', worktreeCode: '?', staged: false, unstaged: false, untracked: true, conflicted: false });
-      continue;
-    }
-    if (t.startsWith('! ')) {
-      continue;
-    }
-  }
-  // sort: conflicted, then by path
-  files.sort((a, b) => Number(b.conflicted) - Number(a.conflicted) || a.path.localeCompare(b.path, 'zh-CN'));
-  return { files, branch };
-}
-
-function makeFile(p: string, x: string, y: string): FileStatus {
-  return {
-    path: p,
-    indexCode: x === ' ' ? '.' : x,
-    worktreeCode: y === ' ' ? '.' : y,
-    staged: x !== '.' && x !== ' ',
-    unstaged: y !== '.' && y !== ' ',
-    untracked: false,
-    conflicted: false,
-  };
-}
-
-export async function rawStatus(repo: string): Promise<ParsedStatus> {
-  const out = await git(repo, ['status', '--porcelain=v2', '-b', '-z', '--untracked-files=all']);
-  return parsePorcelainV2(out);
-}
+export { rawStatus, parsePorcelainV2 };
 
 export async function getWorktreeStatus(repo: string): Promise<WorktreeStatus> {
-  const [parsed, repoInfo] = await Promise.all([
-    rawStatus(repo),
-    import('./repo.ts').then((m) => m.repoInfo(repo)),
-  ]);
-  const files = parsed.files;
-  const counts = {
-    staged: files.filter((f) => f.staged).length,
-    unstaged: files.filter((f) => f.unstaged).length,
-    untracked: files.filter((f) => f.untracked).length,
-    conflicted: files.filter((f) => f.conflicted).length,
-    total: files.length,
-  };
-  return { repo: repoInfo, files, counts, clean: files.length === 0 };
+  // getWorktreeStatus 保留为「强制刷新」语义：测试会直接改文件系统 / 调用外部 git 后立即断言。
+  return getSnapshot(repo, { freshStatus: true });
 }
 
 function parseNumstatAndName(out: string): void { void out; }

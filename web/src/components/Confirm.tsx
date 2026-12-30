@@ -41,11 +41,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           onClose={() => close(false)}
           footer={(
             <>
-              <button className="btn" onClick={() => close(false)}>{state.cancelLabel || '取消'}</button>
+              {/* 危险操作默认把焦点放在「取消」上，避免误按 Enter 直接丢数据。 */}
+              <button className="btn" onClick={() => close(false)} autoFocus={!!state.danger}>{state.cancelLabel || '取消'}</button>
               <button
                 className={'btn ' + (state.danger ? 'btn--danger-solid' : 'btn--primary')}
                 onClick={() => close(true)}
-                autoFocus
+                autoFocus={!state.danger}
               >
                 {state.confirmLabel || '确认'}
               </button>

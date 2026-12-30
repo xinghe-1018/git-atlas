@@ -3,7 +3,7 @@ import {
   AlertTriangle, CheckCircle2, FileText, GitCommitHorizontal, GitBranch,
   Minus, Plus, RefreshCw, RotateCcw, Trash2, ArrowUp, ArrowDown, ChevronRight, XCircle,
 } from 'lucide-react';
-import type { FileStatus, WorktreeStatus, DiffResult } from '@shared/types';
+import type { FileStatus, DiffResult } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
 import { DiffView } from '../components/DiffView';
@@ -17,17 +17,16 @@ function StatusCode({ code }: { code: string }) {
   return <span className={'status-code status-code--' + cls} title={statusLabel(code)}>{code === '?' ? '?' : code}</span>;
 }
 
-export default function WorkingView({ repo, info, revision, refresh, navigate }: ViewProps) {
+export default function WorkingView({ repo, info, status, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [status, setStatus] = useState<WorktreeStatus | null>(null);
-  const [statusLoading, setStatusLoading] = useState(true);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [diffStaged, setDiffStaged] = useState(false);
   const [diff, setDiff] = useState<DiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [hunkBusy, setHunkBusy] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [amend, setAmend] = useState(false);
   const [signoff, setSignoff] = useState(false);
@@ -36,57 +35,45 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
   const [committing, setCommitting] = useState(false);
   const diffKeyRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    setStatusLoading(true);
-    api.worktreeStatus(repo)
-      .then((st) => {
-        if (cancelled) return;
-        setStatus(st);
-        setSelectedPath((prev) => {
-          if (prev && st.files.some((f) => f.path === prev)) return prev;
-          if (st.files.length === 0) return null;
-          const first = st.files.find((f) => f.staged && !f.unstaged) || st.files[0];
-          setDiffStaged(first.staged && !first.unstaged && !first.untracked);
-          return first.path;
-        });
-      })
-      .catch((e) => { if (!cancelled) toast.error('读取工作区状态失败', errorDetail(e) || errorText(e)); })
-      .finally(() => { if (!cancelled) setStatusLoading(false); });
-    return () => { cancelled = true; };
-  }, [repo, revision, toast]);
-
   const files = status?.files ?? [];
+  const statusLoading = !status;
+
+  // 选中项由数据推导：未选或所选文件已不在列表时，自动落到第一个仅暂存的文件（否则第一个文件）。
+  const selectedFile = useMemo(() => {
+    if (selectedPath) {
+      const f = files.find((x) => x.path === selectedPath);
+      if (f) return f;
+    }
+    if (files.length === 0) return null;
+    return files.find((f) => f.staged && !f.unstaged) || files[0];
+  }, [files, selectedPath]);
+  const activePath = selectedFile?.path ?? null;
 
   // Keep the staged/unstaged view toggle valid for the selected file.
   useEffect(() => {
-    if (!selectedPath) return;
-    const f = files.find((x) => x.path === selectedPath);
-    if (!f) return;
-    if (diffStaged && !f.staged) setDiffStaged(false);
-    else if (!diffStaged && !f.unstaged && !f.untracked && f.staged) setDiffStaged(true);
-  }, [files, selectedPath, diffStaged]);
+    if (!selectedFile) return;
+    if (diffStaged && !selectedFile.staged) setDiffStaged(false);
+    else if (!diffStaged && !selectedFile.unstaged && !selectedFile.untracked && selectedFile.staged) setDiffStaged(true);
+  }, [selectedFile, diffStaged]);
 
   useEffect(() => {
-    if (!selectedPath || !status) { setDiff(null); return; }
-    if (!status.files.some((f) => f.path === selectedPath)) { setDiff(null); return; }
+    if (!activePath || !status) { setDiff(null); return; }
+    if (!status.files.some((f) => f.path === activePath)) { setDiff(null); return; }
     // Clear the previous file's diff only when the selection (file + staged view) changes,
     // so hunk staging / refreshes update the diff in place instead of flashing a spinner.
-    const key = selectedPath + '|' + (diffStaged ? 'staged' : 'work');
+    const key = activePath + '|' + (diffStaged ? 'staged' : 'work');
     if (diffKeyRef.current !== key) {
       diffKeyRef.current = key;
       setDiff(null);
     }
     let cancelled = false;
     setDiffLoading(true);
-    api.worktreeDiff(repo, selectedPath, diffStaged)
+    api.worktreeDiff(repo, activePath, diffStaged)
       .then((d) => { if (!cancelled) setDiff(d); })
       .catch((e) => { if (!cancelled) { setDiff(null); toast.error('读取差异失败', errorDetail(e) || errorText(e)); } })
       .finally(() => { if (!cancelled) setDiffLoading(false); });
     return () => { cancelled = true; };
-  }, [repo, selectedPath, diffStaged, status, revision, toast]);
-
-  const selectedFile = useMemo(() => files.find((f) => f.path === selectedPath) || null, [files, selectedPath]);
+  }, [repo, activePath, diffStaged, status, revision, toast]);
 
   const groups = useMemo(() => {
     const conflicted = files.filter((f) => f.conflicted);
@@ -101,8 +88,9 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
     setDiffStaged(f.staged && !f.unstaged && !f.untracked);
   };
 
-  const run = async (fn: () => Promise<unknown>, okMsg: string, failMsg: string) => {
+  const run = async (fn: () => Promise<unknown>, okMsg: string, failMsg: string, rowKey?: string) => {
     setBusy(true);
+    if (rowKey) setRowBusy(rowKey);
     try {
       await fn();
       if (okMsg) toast.success(okMsg);
@@ -111,11 +99,12 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
       toast.error(failMsg, errorDetail(e) || errorText(e));
     } finally {
       setBusy(false);
+      if (rowKey) setRowBusy((cur) => (cur === rowKey ? null : cur));
     }
   };
 
-  const stageOne = (f: FileStatus) => run(() => api.stage(repo, [f.path]), '已暂存 ' + fileBase(f.path), '暂存失败');
-  const unstageOne = (f: FileStatus) => run(() => api.unstage(repo, [f.path]), '已取消暂存 ' + fileBase(f.path), '取消暂存失败');
+  const stageOne = (f: FileStatus) => run(() => api.stage(repo, [f.path]), '已暂存 ' + fileBase(f.path), '暂存失败', f.path);
+  const unstageOne = (f: FileStatus) => run(() => api.unstage(repo, [f.path]), '已取消暂存 ' + fileBase(f.path), '取消暂存失败', f.path);
 
   const stageAll = (list: FileStatus[]) =>
     run(() => api.stage(repo, list.map((f) => f.path)), '已暂存 ' + list.length + ' 个文件', '批量暂存失败');
@@ -132,14 +121,14 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
       danger: true,
     });
     if (!ok) return;
-    await run(() => api.discard(repo, [f.path]), f.untracked ? '已删除 ' + fileBase(f.path) : '已放弃 ' + fileBase(f.path) + ' 的更改', '放弃更改失败');
+    await run(() => api.discard(repo, [f.path]), f.untracked ? '已删除 ' + fileBase(f.path) : '已放弃 ' + fileBase(f.path) + ' 的更改', '放弃更改失败', f.path);
   };
 
   const handleStageHunk = async (hunkIndex: number) => {
-    if (!selectedPath || !selectedFile || selectedFile.conflicted) return;
+    if (!activePath || !selectedFile || selectedFile.conflicted) return;
     setHunkBusy(hunkIndex);
     try {
-      await api.stageHunk(repo, selectedPath, hunkIndex, diffStaged);
+      await api.stageHunk(repo, activePath, hunkIndex, diffStaged);
       toast.success(diffStaged ? '已取消暂存该块' : '已暂存该块');
       refresh();
     } catch (e) {
@@ -152,10 +141,11 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
   const doCommit = async () => {
     if (!message.trim() || committing) return;
     setCommitting(true);
+    const t0 = performance.now();
     try {
       const res = await api.commit(repo, { message, amend, signoff, allowEmpty, noVerify });
-      const t0 = performance.now();
-      toast.success('提交成功 · ' + res.sha.slice(0, 7), res.subject + (res.output ? '  (' + fmtDuration(Math.round(performance.now() - t0)) + ')' : ''));
+      const ms = Math.round(performance.now() - t0);
+      toast.success('提交成功 · ' + res.sha.slice(0, 7), res.subject + '（' + fmtDuration(ms) + '）');
       setMessage('');
       setAmend(false);
       setAllowEmpty(false);
@@ -220,7 +210,7 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
                     <AlertTriangle size={12} /> 冲突文件 <span key={'c' + groups.conflicted.length} className="wt-group__count num-pop">{groups.conflicted.length}</span>
                   </div>
                   {groups.conflicted.map((f) => (
-                    <FileRow key={'c-' + f.path} f={f} code={f.indexCode !== '.' ? f.indexCode : f.worktreeCode} active={selectedPath === f.path}
+                    <FileRow key={'c-' + f.path} f={f} code={f.indexCode !== '.' ? f.indexCode : f.worktreeCode} active={activePath === f.path}
                       onSelect={() => selectFile(f)} onStage={null} onUnstage={null} onDiscard={null} conflictMode onResolve={() => navigate('conflicts')} />
                   ))}
                 </div>
@@ -235,7 +225,7 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
                     </button>
                   </div>
                   {groups.staged.map((f) => (
-                    <FileRow key={'s-' + f.path} f={f} code={f.indexCode} active={selectedPath === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'s-' + f.path} f={f} code={f.indexCode} active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
                       onStage={null} onUnstage={() => unstageOne(f)} onDiscard={f.unstaged ? () => discardOne(f) : null} />
                   ))}
                 </div>
@@ -250,7 +240,7 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
                     </button>
                   </div>
                   {groups.changes.map((f) => (
-                    <FileRow key={'m-' + f.path} f={f} code={f.worktreeCode} active={selectedPath === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'m-' + f.path} f={f} code={f.worktreeCode} active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
                       onStage={() => stageOne(f)} onUnstage={null} onDiscard={() => discardOne(f)} />
                   ))}
                 </div>
@@ -265,7 +255,7 @@ export default function WorkingView({ repo, info, revision, refresh, navigate }:
                     </button>
                   </div>
                   {groups.untracked.map((f) => (
-                    <FileRow key={'u-' + f.path} f={f} code="?" active={selectedPath === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'u-' + f.path} f={f} code="?" active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
                       onStage={() => stageOne(f)} onUnstage={null} onDiscard={() => discardOne(f)} />
                   ))}
                 </div>
@@ -401,8 +391,9 @@ function FileRow(props: {
   onDiscard: (() => void) | null;
   conflictMode?: boolean;
   onResolve?: () => void;
+  rowBusy?: boolean;
 }) {
-  const { f, code, active, onSelect, onStage, onUnstage, onDiscard, conflictMode, onResolve } = props;
+  const { f, code, active, onSelect, onStage, onUnstage, onDiscard, conflictMode, onResolve, rowBusy } = props;
   const dir = fileDir(f.path);
   const base = fileBase(f.path);
   return (
@@ -418,9 +409,9 @@ function FileRow(props: {
           <button type="button" className="btn btn--sm btn--danger" onClick={onResolve} title="解决冲突"><AlertTriangle size={12} /> 解决</button>
         ) : (
           <>
-            {onStage && <button type="button" className="icon-btn icon-btn--sm" onClick={onStage} title="暂存此文件（git add）"><Plus size={14} /></button>}
-            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" onClick={onUnstage} title="取消暂存（git restore --staged）"><Minus size={14} /></button>}
-            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'}><Trash2 size={13} /></button>}
+            {onStage && <button type="button" className="icon-btn icon-btn--sm" disabled={rowBusy} onClick={onStage} title="暂存此文件（git add）">{rowBusy ? <Spinner size={12} /> : <Plus size={14} />}</button>}
+            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" disabled={rowBusy} onClick={onUnstage} title="取消暂存（git restore --staged）">{rowBusy ? <Spinner size={12} /> : <Minus size={14} />}</button>}
+            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={rowBusy} onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'}>{rowBusy ? <Spinner size={12} /> : <Trash2 size={13} />}</button>}
           </>
         )}
       </div>

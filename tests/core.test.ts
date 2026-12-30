@@ -67,7 +67,9 @@ test('untracked diff, stage, commit root', async () => {
   assert.equal(detail.files[0].path, 'a.txt');
   assert.equal(detail.files[0].status, 'A');
   assert.equal(detail.files[0].additions, 2);
-  assert.match(detail.diff, /\+hello/);
+  assert.equal(detail.diff, undefined, '默认提交详情不携带整段 patch');
+  const detailWithPatch = await hist.getCommitDetail(repo, c.sha, { patch: true });
+  assert.match(detailWithPatch.diff || '', /\+hello/);
   assert.equal(detail.body, 'body line');
 });
 

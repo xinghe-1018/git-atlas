@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   FolderOpen, FolderPlus, Download, Folder, ArrowUp, GitBranch, AlertTriangle, X, RefreshCw,
 } from 'lucide-react';
-import type { RepoInfo, FsListResult } from '@shared/types';
+import type { RepoInfo, FsListResult, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import { Modal } from './Modal';
 import { Spinner } from './ui';
@@ -12,7 +12,7 @@ export type RepoModalMode = 'open' | 'init' | 'clone';
 export function RepoModal({ mode: initialMode, onClose, onDone }: {
   mode: RepoModalMode;
   onClose: () => void;
-  onDone: (repo: RepoInfo) => void;
+  onDone: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
 }) {
   const [mode, setMode] = useState<RepoModalMode>(initialMode);
   const [fs, setFs] = useState<FsListResult | null>(null);
@@ -53,20 +53,20 @@ export function RepoModal({ mode: initialMode, onClose, onDone }: {
         if (!p) { setError('请输入或选择一个仓库目录。'); return; }
         setBusy(true);
         const res = await api.openRepo(p);
-        onDone(res.repo);
+        onDone(res.repo, res.status);
       } else if (mode === 'init') {
         const p = dirInput.trim();
         if (!p) { setError('请输入要初始化的目录路径（不存在时会自动创建）。'); return; }
         setBusy(true);
         const res = await api.initRepo(p, initBranch.trim() || undefined);
-        onDone(res.repo);
+        onDone(res.repo, res.status);
       } else {
         const u = cloneUrl.trim(); const p = clonePath.trim();
         if (!u) { setError('请输入要克隆的仓库 URL。'); return; }
         if (!p) { setError('请输入克隆到的本地目录路径。'); return; }
         setBusy(true);
         const res = await api.cloneRepo(u, p, cloneBranch.trim() || undefined);
-        onDone(res.repo);
+        onDone(res.repo, res.status);
       }
     } catch (e) {
       setError(errorDetail(e) || errorText(e));

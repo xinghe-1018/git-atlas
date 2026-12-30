@@ -23,8 +23,10 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
   const [addOpen, setAddOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<{ remote: RemoteInfo; push?: boolean } | null>(null);
   const [renameTarget, setRenameTarget] = useState<RemoteInfo | null>(null);
-  const [pullOpen, setPullOpen] = useState(false);
-  const [pushOpen, setPushOpen] = useState(false);
+  const [delBranchTarget, setDelBranchTarget] = useState<RemoteInfo | null>(null);
+  // 拉取 / 推送弹窗预选的远端；null 表示弹窗关闭。
+  const [pullFor, setPullFor] = useState<string | null>(null);
+  const [pushFor, setPushFor] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -58,6 +60,28 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
 
   const fetchOne = (r: RemoteInfo) => run('fetch:' + r.name, () => api.fetchRemote(repo, r.name, true), '已获取 ' + r.name, '获取远端失败');
   const fetchAll = () => run('fetch:*', () => api.fetchRemote(repo, undefined, true), '已获取全部远端', '获取远端失败');
+
+  const pullDirect = (r: RemoteInfo) => run(
+    'pull:' + r.name,
+    () => api.pull(repo, { remote: r.name, branch: info.upstream ? undefined : (info.branch || undefined), mode: 'merge', autostash: true }),
+    '已从 ' + r.name + ' 拉取最新提交',
+    '拉取失败',
+  );
+  const pushDirect = (r: RemoteInfo) => run(
+    'push:' + r.name,
+    () => api.push(repo, { remote: r.name, branch: info.branch || undefined, setUpstream: !info.upstream, forceWithLease: false, tags: false }),
+    '已推送' + (info.branch ? ' ' + info.branch : '') + ' 到 ' + r.name + (info.upstream ? '' : '（已设置上游）'),
+    '推送失败',
+  );
+  // 只有一个远端且不是游离 HEAD 时直接执行；否则打开弹窗让用户选择远端 / 分支 / 策略。
+  const startPull = (r?: RemoteInfo) => {
+    if (remotes && remotes.length === 1 && !info.detached) { void pullDirect(remotes[0]); return; }
+    setPullFor(r?.name || upstreamRemote || (remotes?.[0]?.name ?? ''));
+  };
+  const startPush = (r?: RemoteInfo) => {
+    if (remotes && remotes.length === 1 && !info.detached) { void pushDirect(remotes[0]); return; }
+    setPushFor(r?.name || upstreamRemote || (remotes?.[0]?.name ?? ''));
+  };
 
   const remove = async (r: RemoteInfo) => {
     const ok = await confirm({
@@ -96,11 +120,11 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
             <button type="button" className="btn btn--sm" onClick={() => void fetchAll()} disabled={busy !== null || !remotes || remotes.length === 0} title="git fetch --all --prune">
               {busy === 'fetch:*' ? <Spinner size={13} /> : <Download size={13} />} 获取全部
             </button>
-            <button type="button" className="btn btn--sm" onClick={() => setPullOpen(true)} disabled={!remotes || remotes.length === 0} title="git pull">
-              <ArrowDownToLine size={13} /> 拉取…
+            <button type="button" className="btn btn--sm" onClick={() => startPull()} disabled={!remotes || remotes.length === 0 || busy !== null} title={remotes && remotes.length === 1 ? 'git pull ' + remotes[0].name : 'git pull（选择远端与策略）'}>
+              {remotes && remotes.length === 1 && busy === 'pull:' + remotes[0].name ? <Spinner size={13} /> : <ArrowDownToLine size={13} />} {remotes && remotes.length === 1 ? '拉取' : '拉取…'}
             </button>
-            <button type="button" className="btn btn--sm btn--primary" onClick={() => setPushOpen(true)} disabled={!remotes || remotes.length === 0} title="git push">
-              <ArrowUpFromLine size={13} /> 推送…
+            <button type="button" className="btn btn--sm btn--primary" onClick={() => startPush()} disabled={!remotes || remotes.length === 0 || busy !== null} title={remotes && remotes.length === 1 ? 'git push ' + remotes[0].name : 'git push（选择远端、分支与选项）'}>
+              {remotes && remotes.length === 1 && busy === 'push:' + remotes[0].name ? <Spinner size={13} /> : <ArrowUpFromLine size={13} />} {remotes && remotes.length === 1 ? '推送' : '推送…'}
             </button>
           </div>
         </div>
@@ -180,8 +204,12 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
                     <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => void fetchOne(r)} title="git fetch --prune">
                       {busy === 'fetch:' + r.name ? <Spinner size={12} /> : <Download size={13} />} 获取
                     </button>
-                    <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => setPullOpen(true)} title="git pull"><ArrowDownToLine size={13} /> 拉取</button>
-                    <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => setPushOpen(true)} title="git push"><ArrowUpFromLine size={13} /> 推送</button>
+                    <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => startPull(r)} title={'从 ' + r.name + ' 拉取'}>
+                      {busy === 'pull:' + r.name ? <Spinner size={12} /> : <ArrowDownToLine size={13} />} 拉取
+                    </button>
+                    <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => startPush(r)} title={'推送到 ' + r.name}>
+                      {busy === 'push:' + r.name ? <Spinner size={12} /> : <ArrowUpFromLine size={13} />} 推送
+                    </button>
                     <Menu
                       label={'远端 ' + r.name + ' 的更多操作'}
                       trigger={<MoreHorizontal size={14} />}
@@ -190,6 +218,7 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
                         { label: '修改获取地址（fetch URL）…', icon: <Pencil size={13} />, onClick: () => setEditTarget({ remote: r, push: false }) },
                         { label: '修改推送地址（push URL）…', icon: <Settings2 size={13} />, onClick: () => setEditTarget({ remote: r, push: true }) },
                         { label: '重命名远端…', icon: <Pencil size={13} />, onClick: () => setRenameTarget(r) },
+                        { label: '删除远端分支…', icon: <Trash2 size={13} />, danger: true, onClick: () => setDelBranchTarget(r) },
                         'sep',
                         { label: '移除远端', icon: <Trash2 size={13} />, danger: true, onClick: () => void remove(r) },
                       ]}
@@ -253,29 +282,56 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
         />
       )}
 
-      {pullOpen && remotes && remotes.length > 0 && (
+      {delBranchTarget && (
+        <PromptModal
+          title={'删除远端分支 · ' + delBranchTarget.name}
+          label="要删除的远端分支名"
+          placeholder="例如 feature/old"
+          confirmLabel="删除远端分支"
+          danger
+          hint={'将执行 git push ' + delBranchTarget.name + ' --delete <branch>。删除会影响所有协作者，且通常不可恢复；本地同名分支不受影响。'}
+          validate={(v) => (!v ? '请输入分支名' : /\s/.test(v) ? '分支名不能包含空白字符' : v === 'HEAD' ? '不能用 HEAD 作为要删除的分支名' : null)}
+          onSubmit={async (v) => {
+            try {
+              await api.push(repo, { remote: delBranchTarget.name, branch: v.trim(), delete: true });
+              toast.success('已删除远端分支 ' + v.trim());
+              setDelBranchTarget(null);
+              refresh();
+              void load();
+            } catch (e) {
+              toast.error('删除远端分支失败', errorDetail(e) || errorText(e));
+              throw e;
+            }
+          }}
+          onClose={() => setDelBranchTarget(null)}
+        />
+      )}
+
+      {pullFor !== null && remotes && remotes.length > 0 && (
         <PullModal
           remotes={remotes}
           defaultRemote={upstreamRemote || remotes[0].name}
+          initialRemote={pullFor || undefined}
           defaultBranch={info.upstream ? info.upstream.split('/').slice(1).join('/') : (info.branch || '')}
           currentBranch={info.branch || ''}
-          onClose={() => setPullOpen(false)}
+          onClose={() => setPullFor(null)}
           onPull={async (input) => {
-            setPullOpen(false);
+            setPullFor(null);
             await run('pull', () => api.pull(repo, input), '拉取完成', '拉取失败');
           }}
         />
       )}
 
-      {pushOpen && remotes && remotes.length > 0 && (
+      {pushFor !== null && remotes && remotes.length > 0 && (
         <PushModal
           remotes={remotes}
           defaultRemote={upstreamRemote || remotes[0].name}
+          initialRemote={pushFor || undefined}
           defaultBranch={info.branch || ''}
           hasUpstream={!!info.upstream}
-          onClose={() => setPushOpen(false)}
+          onClose={() => setPushFor(null)}
           onPush={async (input) => {
-            setPushOpen(false);
+            setPushFor(null);
             await run('push', () => api.push(repo, input), '推送完成', '推送失败');
           }}
         />
@@ -337,9 +393,9 @@ function RemoteEditModal(props: {
   );
 }
 
-function PullModal(props: { remotes: RemoteInfo[]; defaultRemote: string; defaultBranch: string; currentBranch: string; onClose: () => void; onPull: (input: Omit<PullInput, 'repo'>) => Promise<void> }) {
-  const { remotes, defaultRemote, defaultBranch, currentBranch, onClose, onPull } = props;
-  const [remote, setRemote] = useState(defaultRemote);
+function PullModal(props: { remotes: RemoteInfo[]; defaultRemote: string; initialRemote?: string; defaultBranch: string; currentBranch: string; onClose: () => void; onPull: (input: Omit<PullInput, 'repo'>) => Promise<void> }) {
+  const { remotes, defaultRemote, initialRemote, defaultBranch, currentBranch, onClose, onPull } = props;
+  const [remote, setRemote] = useState(initialRemote || defaultRemote);
   const [branch, setBranch] = useState(defaultBranch);
   const [mode, setMode] = useState<PullInput['mode']>('ff-only');
   const [autostash, setAutostash] = useState(true);
@@ -383,26 +439,25 @@ function PullModal(props: { remotes: RemoteInfo[]; defaultRemote: string; defaul
   );
 }
 
-function PushModal(props: { remotes: RemoteInfo[]; defaultRemote: string; defaultBranch: string; hasUpstream: boolean; onClose: () => void; onPush: (input: Omit<PushInput, 'repo'>) => Promise<void> }) {
-  const { remotes, defaultRemote, defaultBranch, hasUpstream, onClose, onPush } = props;
-  const [remote, setRemote] = useState(defaultRemote);
+function PushModal(props: { remotes: RemoteInfo[]; defaultRemote: string; initialRemote?: string; defaultBranch: string; hasUpstream: boolean; onClose: () => void; onPush: (input: Omit<PushInput, 'repo'>) => Promise<void> }) {
+  const { remotes, defaultRemote, initialRemote, defaultBranch, hasUpstream, onClose, onPush } = props;
+  const [remote, setRemote] = useState(initialRemote || defaultRemote);
   const [branch, setBranch] = useState(defaultBranch);
   const [setUpstream, setSetUpstream] = useState(!hasUpstream);
   const [forceWithLease, setForceWithLease] = useState(false);
   const [tags, setTags] = useState(false);
-  const [del, setDel] = useState(false);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     setBusy(true);
     try {
-      await onPush({ remote, branch: branch.trim() || undefined, setUpstream, forceWithLease, tags, delete: del });
+      await onPush({ remote, branch: branch.trim() || undefined, setUpstream, forceWithLease, tags });
     } finally {
       setBusy(false);
     }
   };
   return (
     <Modal title="推送到远端" icon={<ArrowUpFromLine size={15} />} onClose={() => { if (!busy) onClose(); }}
-      footer={<><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="button" className={'btn ' + (del || forceWithLease ? 'btn--danger-solid' : 'btn--primary')} onClick={() => void submit()} disabled={busy || !branch.trim()}>{busy ? <Spinner size={13} /> : <Upload size={13} />} {del ? '删除远程分支' : forceWithLease ? '强制推送' : '推送'}</button></>}>
+      footer={<><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="button" className={'btn ' + (forceWithLease ? 'btn--danger-solid' : 'btn--primary')} onClick={() => void submit()} disabled={busy || !branch.trim()}>{busy ? <Spinner size={13} /> : <Upload size={13} />} {forceWithLease ? '强制推送' : '推送'}</button></>}>
       <div className="form-col">
         <div className="form-grid">
           <div className="field">
@@ -412,18 +467,17 @@ function PushModal(props: { remotes: RemoteInfo[]; defaultRemote: string; defaul
             </select>
           </div>
           <div className="field">
-            <label className="field__label" htmlFor="push-branch">{del ? '要删除的远端分支' : '要推送的本地分支'}</label>
+            <label className="field__label" htmlFor="push-branch">要推送的分支</label>
             <input id="push-branch" className="input input--mono" value={branch} onChange={(e) => setBranch(e.target.value)} disabled={busy} />
           </div>
         </div>
-        <label className="check"><input type="checkbox" checked={setUpstream} onChange={(e) => setSetUpstream(e.target.checked)} disabled={busy || del} /> 设置上游跟踪（-u / --set-upstream）</label>
-        <label className="check"><input type="checkbox" checked={forceWithLease} onChange={(e) => setForceWithLease(e.target.checked)} disabled={busy || del} /> 强制推送但带租约保护（--force-with-lease）</label>
-        <label className="check"><input type="checkbox" checked={tags} onChange={(e) => setTags(e.target.checked)} disabled={busy || del} /> 同时推送所有标签（--tags）</label>
-        <label className="check"><input type="checkbox" checked={del} onChange={(e) => setDel(e.target.checked)} disabled={busy} /> 删除远端分支（git push {remote} --delete {branch || '<branch>'}）</label>
-        <Collapse open={forceWithLease || del}>
-          {(forceWithLease || del) && <div className="warn-box warn-box--red"><AlertTriangle size={14} /><span>{del ? '删除远端分支会影响所有协作者，且通常不可恢复。' : '强制推送会重写远端历史；请确认没有其他人基于旧提交工作。'}</span></div>}
+        <label className="check"><input type="checkbox" checked={setUpstream} onChange={(e) => setSetUpstream(e.target.checked)} disabled={busy} /> 设置上游跟踪（-u / --set-upstream）</label>
+        <label className="check"><input type="checkbox" checked={forceWithLease} onChange={(e) => setForceWithLease(e.target.checked)} disabled={busy} /> 强制推送但带租约保护（--force-with-lease）</label>
+        <label className="check"><input type="checkbox" checked={tags} onChange={(e) => setTags(e.target.checked)} disabled={busy} /> 同时推送所有标签（--tags）</label>
+        <Collapse open={forceWithLease}>
+          {forceWithLease && <div className="warn-box warn-box--red"><AlertTriangle size={14} /><span>强制推送会重写远端历史；请确认没有其他人基于旧提交工作。</span></div>}
         </Collapse>
-        <div className="field__hint">将执行 git push {setUpstream && !del ? '-u ' : ''}{forceWithLease && !del ? '--force-with-lease ' : ''}{tags && !del ? '--tags ' : ''}{del ? remote + ' --delete ' + branch.trim() : remote + ' ' + (branch.trim() || 'HEAD')}</div>
+        <div className="field__hint">将执行 git push {setUpstream ? '-u ' : ''}{forceWithLease ? '--force-with-lease ' : ''}{tags ? '--tags ' : ''}{remote} {branch.trim() || 'HEAD'}（删除远端分支请到对应远端的「更多」菜单）</div>
       </div>
     </Modal>
   );

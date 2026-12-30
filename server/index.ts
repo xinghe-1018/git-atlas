@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from './errors.ts';
 import { registerCoreRoutes } from './routes/core.ts';
@@ -15,6 +16,33 @@ const HOST = process.env.HOST || '127.0.0.1';
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '8mb' }));
+
+// 响应 gzip：JSON / 文本超过 1KB 才压缩，零依赖（不引入 compression），保留 Express 的 ETag / 304。
+const COMPRESSIBLE_TYPE = /^(application\/json|application\/javascript|text\/|image\/svg\+xml)/i;
+app.use((req, res, next) => {
+  if (!/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) return next();
+  const origSend = res.send.bind(res);
+  res.send = ((body?: unknown) => {
+    try {
+      const type = String(res.getHeader('Content-Type') || '');
+      if (
+        typeof body === 'string' &&
+        body.length > 1024 &&
+        !res.getHeader('Content-Encoding') &&
+        res.statusCode !== 204 &&
+        res.statusCode !== 304 &&
+        COMPRESSIBLE_TYPE.test(type)
+      ) {
+        const gz = zlib.gzipSync(Buffer.from(body, 'utf8'));
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        body = gz;
+      }
+    } catch { /* 压缩失败时退回原文 */ }
+    return origSend(body as never);
+  }) as express.Response['send'];
+  next();
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, name: 'git-atlas', version: '1.0.0', hasWeb: fs.existsSync(path.join(WEB_DIST, 'index.html')) });

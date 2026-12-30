@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export interface MenuItem {
@@ -12,6 +12,10 @@ export interface MenuItem {
 const CLOSE_MS = 160;
 const GAP = 6;
 const VIEWPORT_PAD = 8;
+
+function enabledItems(menu: HTMLElement): HTMLButtonElement[] {
+  return Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
+}
 
 /**
  * Floating action menu. Rendered in a portal with fixed positioning so it can never be clipped
@@ -31,7 +35,12 @@ export function Menu({ trigger, items, align = 'right', label }: {
   const [pos, setPos] = useState<{ top: number; left: number; up: boolean } | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<number | null>(null);
+  // 键盘打开时希望落到第一项 / 最后一项；鼠标打开也把焦点移到第一项（WAI-ARIA menu button 模式）。
+  const focusOnOpen = useRef<'first' | 'last' | null>(null);
+  const didFocus = useRef(false);
+  const menuId = useId();
 
   // Mount immediately on open; on close keep the node for the exit transition, then unmount.
   useEffect(() => {
@@ -81,6 +90,19 @@ export function Menu({ trigger, items, align = 'right', label }: {
     place();
   }, [open, mounted, place]);
 
+  // Move focus into the menu once it has been positioned. The trigger gets it back on close.
+  useEffect(() => {
+    if (!open) { didFocus.current = false; return; }
+    if (!mounted || !pos || didFocus.current) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const items = enabledItems(menu);
+    const target = focusOnOpen.current === 'last' ? items[items.length - 1] : items[0];
+    focusOnOpen.current = null;
+    didFocus.current = true;
+    target?.focus({ preventScroll: true });
+  }, [open, mounted, pos]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -88,7 +110,15 @@ export function Menu({ trigger, items, align = 'right', label }: {
       if (wrapRef.current?.contains(t) || menuRef.current?.contains(t)) return;
       setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // Capture-free listener on document: stop the event before it reaches a Modal listening on window,
+        // so Escape closes only the menu and leaves the dialog underneath open.
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    };
     const onScroll = (e: Event) => {
       const t = e.target;
       if (t instanceof Node && menuRef.current?.contains(t)) return;
@@ -109,17 +139,58 @@ export function Menu({ trigger, items, align = 'right', label }: {
 
   return (
     <div className="menu-wrap" ref={wrapRef}>
-      <button type="button" className="btn btn--sm" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open} aria-label={label}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="btn btn--sm"
+        onClick={() => {
+          if (open) { setOpen(false); return; }
+          focusOnOpen.current = 'first';
+          setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            focusOnOpen.current = e.key === 'ArrowUp' ? 'last' : 'first';
+            setOpen(true);
+          } else if (e.key === 'Escape' && open) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={mounted ? menuId : undefined}
+        aria-label={label}
+      >
         {trigger}
       </button>
       {mounted && createPortal(
         <div
           ref={menuRef}
+          id={menuId}
           className={'menu' + (align === 'left' ? ' menu--left' : '') + (pos?.up ? ' menu--up' : '') + (shown ? ' is-open' : '')}
           role="menu"
+          aria-label={label || '操作菜单'}
           aria-hidden={!open}
           inert={!open}
           style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: 'hidden' }}
+          onKeyDown={(e) => {
+            const menu = menuRef.current;
+            if (!menu) return;
+            const list = enabledItems(menu);
+            const idx = list.indexOf(document.activeElement as HTMLButtonElement);
+            let next = -1;
+            if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % list.length;
+            else if (e.key === 'ArrowUp') next = idx < 0 ? list.length - 1 : (idx - 1 + list.length) % list.length;
+            else if (e.key === 'Home') next = 0;
+            else if (e.key === 'End') next = list.length - 1;
+            else if (e.key === 'Tab') { setOpen(false); return; }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); return; }
+            else return;
+            if (next >= 0 && list[next]) { e.preventDefault(); list[next].focus(); }
+          }}
         >
           {items.map((it, i) => {
             if (it === 'sep') return <div key={i} className="menu__sep" />;
@@ -131,7 +202,12 @@ export function Menu({ trigger, items, align = 'right', label }: {
                 role="menuitem"
                 className={'menu__item' + (it.danger ? ' menu__item--danger' : '')}
                 disabled={it.disabled}
-                onClick={() => { setOpen(false); it.onClick(); }}
+                onClick={() => {
+                  setOpen(false);
+                  // Return focus to the trigger before running the action, so a dialog it opens restores to it.
+                  triggerRef.current?.focus({ preventScroll: true });
+                  it.onClick();
+                }}
               >
                 {it.icon}{it.label}
               </button>

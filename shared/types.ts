@@ -30,6 +30,10 @@ export interface RepoInfo {
   stashCount: number;
   branchCount: number;
   tagCount: number;
+  /** 本地分支名（与 branchCount 同源，供历史筛选等界面直接使用，无需额外 git 调用） */
+  branchNames: string[];
+  /** 标签名（与 tagCount 同源） */
+  tagNames: string[];
   lastCommit: { sha: string; subject: string; date: string; author: string } | null;
 }
 
@@ -59,6 +63,8 @@ export interface WorktreeStatus {
   files: FileStatus[];
   counts: { staged: number; unstaged: number; untracked: number; conflicted: number; total: number };
   clean: boolean;
+  /** 快照内容指纹；轮询时未变化即可跳过重渲染。 */
+  revision?: string;
 }
 
 export interface DiffResult {
@@ -100,7 +106,8 @@ export interface CommitDetail extends CommitSummary {
   commitDate: string;
   stats: { filesChanged: number; insertions: number; deletions: number };
   files: CommitFile[];
-  diff: string;
+  /** 仅在 ?patch=1 时返回；首屏默认不拉整段 patch。 */
+  diff?: string;
 }
 
 export interface LogQuery { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string }
@@ -192,7 +199,26 @@ export interface BisectState { active: boolean; currentSha?: string; currentSubj
 
 export interface BlameLine { line: number; sha: string; shortSha: string; author: string; date: string; summary: string; text: string }
 
-export interface JournalEntry { id: number; time: string; repo: string; command: string; mutating: boolean; exitCode: number; durationMs: number; stdout: string; stderr: string }
+export interface JournalSummaryEntry {
+  id: number;
+  time: string;
+  repo: string;
+  command: string;
+  mutating: boolean;
+  exitCode: number;
+  durationMs: number;
+  /** 摘要里仅保留截断后的短输出；完整内容用 GET /api/journal/entry?id= 懒加载。 */
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+}
+
+export interface JournalEntry extends JournalSummaryEntry {
+  stdout: string;
+  stderr: string;
+  /** true 表示落盘时原始输出超过 20000 字符被截断（与摘要字段 truncated 不同） */
+  outputTruncated?: boolean;
+}
 
 export interface CleanPreview { files: string[]; dirs: string[] }
 

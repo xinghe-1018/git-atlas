@@ -219,12 +219,19 @@ async function initPage(cdp, baseUrl, repoPath) {
   await cdp.send('Runtime.enable');
   await cdp.send('Emulation.setDeviceMetricsOverride', VIEWPORT);
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT_SCRIPT });
+  // 在应用脚本执行前就写入仓库与主题，避免首屏加载与 localStorage 写入竞态（否则首屏启动会晚于测量窗口开始，污染 boot 计数）。
+  const seed = 'try { localStorage.setItem("gitatlas.repo", ' + JSON.stringify(repoPath) + '); localStorage.setItem("gitatlas.theme", "dark"); } catch (e) {}';
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: seed });
   await cdp.send('Page.navigate', { url: baseUrl + '/' });
   const origin = new URL(baseUrl).origin;
   await waitFor(async () => {
     try { return await evalValue(cdp, 'location.origin === ' + JSON.stringify(origin) + ' && document.readyState === "complete"'); } catch { return false; }
   }, { timeoutMs: 20000, intervalMs: 50, label: '首次页面加载' });
-  await evalValue(cdp, 'localStorage.setItem("gitatlas.repo", ' + JSON.stringify(repoPath) + '); localStorage.setItem("gitatlas.theme", "dark"); true');
+  // 等首屏启动（打开仓库、历史列表、HEAD 详情）完全静默后再开始测量。
+  await waitFor(async () => {
+    try { return (await evalValue(cdp, 'document.querySelectorAll(".hist-row").length > 0 ? 1 : 0')) === 1; } catch { return false; }
+  }, { timeoutMs: 20000, intervalMs: 50, label: '首屏预加载完成' });
+  await sleep(700);
 }
 
 async function measureBoot(cdp, net) {
@@ -415,7 +422,7 @@ async function main() {
     if (srvB) await srvB.stop();
     await forgetRecent(fix.ui);
     await forgetRecent(fix.big);
-    try { fs.rmSync(fix.trace, { force: true }); } catch { /* ignore */ }
+    if (!process.env.GITATLAS_KEEP_TRACE) { try { fs.rmSync(fix.trace, { force: true }); } catch { /* ignore */ } }
   }
 }
 main().catch((e) => { console.error('[ui] 失败: ' + (e?.stack || e)); process.exit(1); });
