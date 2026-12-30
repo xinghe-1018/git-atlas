@@ -148,7 +148,10 @@ export function registerCoreRoutes(app: express.Express): void {
 
   app.get('/api/history/blame', async (req, res) => {
     const repo = await repoFromQuery(req);
-    res.json(await getBlame(repo, requireString(q(req, 'path'), 'path'), q(req, 'rev')));
+    res.json(await getBlame(repo, requireString(q(req, 'path'), 'path'), q(req, 'rev'), {
+      offset: q(req, 'offset') !== undefined ? Number(q(req, 'offset')) : undefined,
+      limit: q(req, 'limit') !== undefined ? Number(q(req, 'limit')) : undefined,
+    }));
   });
 
   app.get('/api/history/file-history', async (req, res) => {

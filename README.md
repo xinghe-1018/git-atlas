@@ -161,12 +161,14 @@ git-atlas/
 - **本地优先**：默认只绑定 `127.0.0.1` 且没有账户鉴权，设计为单人本机工具，请勿直接暴露到公网或不可信网络。远程操作使用系统 Git 的凭据配置（SSH agent / credential helper）；另可选登录 GitHub，令牌只落盘在状态目录 `credentials.json`，通过进程环境注入仅对 `https://github.com/` 生效的认证头，不写进仓库配置、远程 URL 或操作日志；`.git-atlas` 为状态目录，请勿提交或共享。代理配置只从环境变量或本机系统代理读取并传给 git 子进程，不落盘。
 - **参数安全**：路径与用户输入均作为独立 argv 传给 `git`，不拼接 shell；仓库路径要求是真实目录并会被规范化。工作区路径参数拒绝绝对路径、`..`、`.git` 元数据、NUL / 换行、`-` 开头，并解析符号链接 / junction 确认真实路径仍在仓库内。
 - **本机接口防护**：仅监听回环地址；校验 `Host` 仅允许 loopback，拒绝跨站写请求（`Origin` / `Sec-Fetch-Site`），写接口要求 `Content-Type: application/json`；CSP 禁止页面被外站内嵌、`connect-src` 仅允许自身；写操作在仓库级锁内串行执行。
-- **刷新机制**：服务端通过 `/api/events`（SSE）监听工作区与 `.git` 变化，约 180ms 防抖后通知前端刷新；同时保留 12 秒轮询与窗口聚焦刷新作为回退。外部终端改仓库后几乎立即可见，也可手动刷新。
+- **刷新机制**：服务端通过 `/api/events`（SSE）监听工作区与 `.git` 变化，约 180ms 防抖后通知前端刷新；SSE 在线时不做周期轮询，断开时回退 12 秒轮询，窗口聚焦仍会刷新。外部终端改仓库后几乎立即可见，也可手动刷新。
 
 ## 测试
 
 ```bash
-pnpm test
+pnpm test          # 仅测试
+pnpm typecheck     # Web + Server TypeScript 检查
+pnpm verify        # typecheck + build + 全量测试
 ```
 
 使用 Node 内置测试运行器（`node --import tsx --test tests/*.test.ts`），会在临时目录创建一次性仓库并跑真实 Git 命令：

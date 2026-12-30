@@ -135,8 +135,8 @@ export const api = {
     get<CommitDetail>('/api/history/commit', { repo, sha, patch: patch ? 1 : undefined }),
   fileDiff: (repo: string, sha: string, path: string) =>
     get<{ path: string; unified: string; binary: boolean }>('/api/history/file-diff', { repo, sha, path }),
-  blame: (repo: string, path: string, rev?: string) =>
-    get<{ lines: BlameLine[] }>('/api/history/blame', { repo, path, rev }),
+  blame: (repo: string, path: string, rev?: string, window?: { offset?: number; limit?: number }) =>
+    get<{ lines: BlameLine[]; hasMore?: boolean }>('/api/history/blame', { repo, path, rev, ...window }),
   fileHistory: (repo: string, path: string, limit = 50) =>
     get<LogResult>('/api/history/file-history', { repo, path, limit }),
 

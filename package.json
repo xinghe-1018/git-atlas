@@ -11,6 +11,8 @@
     "build": "vite build",
     "start": "node --import tsx server/index.ts",
     "test": "node --import tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "verify": "npm run typecheck && npm run build && npm test",
     "bench:fixtures": "node scripts/bench/fixtures.mjs",
     "bench:api": "node scripts/bench/run-api.mjs",
     "bench:ui": "node scripts/bench/run-ui.mjs",

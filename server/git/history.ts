@@ -280,19 +280,28 @@ export async function getFileDiff(repo: string, rawSha: string, rawPath: string)
   });
 }
 
-export async function getBlame(repo: string, rawPath: string, rawRev?: string): Promise<{ lines: BlameLine[] }> {
+export async function getBlame(repo: string, rawPath: string, rawRev?: string, win?: { offset?: number; limit?: number }): Promise<{ lines: BlameLine[]; hasMore?: boolean }> {
   const rel = normalizeRelPath(requireString(rawPath, 'path'));
   const revKey = rawRev && rawRev.trim() ? safeRef(rawRev, 'rev') : 'HEAD';
-  const key = cacheKey(['blame', normPath(repo), repoStateSignature(repo), rel, revKey]);
+  const useWindow = win?.offset !== undefined || win?.limit !== undefined;
+  const offset = Math.max(0, Math.floor(Number(win?.offset) || 0));
+  const limit = Math.min(Math.max(Math.floor(Number(win?.limit) || 300), 1), 2000);
+  const key = cacheKey(['blame', normPath(repo), repoStateSignature(repo), rel, revKey, useWindow ? `${offset}:${limit}` : 'all']);
   return cachedLoad(key, async () => {
   const args = ['blame', '--line-porcelain'];
+  // 窗口化：用 git 的 -L 只让 Git 计算/输出请求范围（多取 1 行判断 hasMore），避免 5k 行文件一次传 9 MB。
+  if (useWindow) args.push(`-L`, `${offset + 1},+${limit + 1}`);
   if (rawRev && rawRev.trim()) args.push(revKey);
   args.push('--', rel);
   const r = await runGit(repo, args);
   if (r.code !== 0) {
+    // 窗口越过文件末尾：-L 起点超出行数时 git 会报 "has only N lines"，视作没有更多行。
+    if (useWindow && /has only \d+ lines?/i.test(r.stderr)) return { lines: [], hasMore: false };
     throw new HttpError(422, firstLine(r.stderr) || '读取 blame 失败', { detail: r.stderr.trim(), command: r.command });
   }
-  return { lines: parseBlame(r.stdout) };
+  if (!useWindow) return { lines: parseBlame(r.stdout) };
+  const all = parseBlame(r.stdout);
+  return { lines: all.slice(0, limit), hasMore: all.length > limit };
   });
 }
 

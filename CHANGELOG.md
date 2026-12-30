@@ -6,7 +6,9 @@
 
 ### Added
 - 性能与稳定性改造（见 `docs/PERFORMANCE-REDESIGN.md`）：只读查询缓存（仓库状态签名 key、不可变提交详情按 SHA 缓存、single-flight、失败不缓存、64MB 字节预算 LRU，`GIT_ATLAS_CACHE_BYTES` 可调）与 `GET /api/cache/stats`。
-- 实时刷新：`GET /api/events` SSE 监听工作区与 `.git` 变化（180ms 防抖、250ms 最小间隔、20s ping），前端在 12 秒轮询之外即时刷新，切走或关闭自动清理。
+- 大 diff / 大 blame 渐进披露：DiffView 默认只渲染前 240 行（每次再显示 480 行或全部），暂存块按钮仍在块头；`GET /api/history/blame` 新增 `offset` / `limit` 窗口参数（服务端 `git blame -L` 只输出有界窗口并返回 `hasMore`），历史视图追溯默认取前 300 行、可继续加载 500 行或全部。
+- 新增 `tsconfig.server.json` 与 `npm run typecheck` / `npm run verify`（Web+Server 类型检查、构建、全量测试）。
+- 实时刷新：`GET /api/events` SSE 监听工作区与 `.git` 变化（180ms 防抖、250ms 最小间隔、20s ping），前端即时刷新；SSE 在线时不再周期轮询（空闲 0 次 git 快照），连接断开/未连上时回退 12 秒轮询，切走或关闭自动清理。
 - 写操作安全边界：仓库级写锁串行化并发写（冲突返回 409 `REPO_BUSY`）；工作区路径守卫拒绝绝对路径 / `..` / `.git` / NUL / 换行 / `-` 开头，并解析符号链接与 junction 确认真实路径在仓库内；服务端校验 loopback `Host`、跨站 `Origin` / `Sec-Fetch-Site` 与 JSON `Content-Type`，CSP 收紧。
 - GitHub 认证改用 `GIT_ASKPASS` 辅助脚本注入，令牌不再出现在子进程环境变量；项目数据接口支持 ETag / 304、single-flight、60 秒缓存与刷新失败回退 stale 数据；GitHub 并发受限。
 - 仓库目录 1000 仓库合并与视图改为线性复杂度并缓存已知集合（冷 7.0s → 44ms，热 4.5ms）；项目数据聚合合并 git 根提交 / 作者日期查询、GitHub 请求 10 → 9。

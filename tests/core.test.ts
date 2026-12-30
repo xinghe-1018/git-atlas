@@ -143,6 +143,16 @@ test('branches, merge commit detail, blame, file history', async () => {
   assert.equal(blame.lines[0].text, 'feature file');
   assert.equal(blame.lines[0].author, 'Test Author');
   assert.equal(blame.lines[1].line, 2);
+  // windowed blame: only requested range crosses the API, hasMore signals continuation
+  const blameWin1 = await hist.getBlame(repo, 'b.txt', undefined, { offset: 0, limit: 1 });
+  assert.equal(blameWin1.lines.length, 1);
+  assert.equal(blameWin1.lines[0].line, 1);
+  assert.equal(blameWin1.hasMore, true);
+  const blameWin2 = await hist.getBlame(repo, 'b.txt', undefined, { offset: 1, limit: 1 });
+  assert.equal(blameWin2.lines.length, 1);
+  assert.equal(blameWin2.lines[0].line, 2);
+  assert.equal(blameWin2.lines[0].text, 'line two');
+  assert.equal(blameWin2.hasMore, false);
   // file history
   const fh = await hist.getLog(repo, { limit: 10, path: 'a.txt', follow: true });
   assert.equal(fh.commits.length, 3);

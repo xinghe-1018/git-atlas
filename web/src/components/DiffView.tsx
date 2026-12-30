@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { Spinner } from './ui';
 
@@ -96,6 +96,10 @@ export function DiffView(props: {
 }) {
   const { unified, binary, staged = false, onStageHunk, hunkBusy = null, hunkDisabled = false } = props;
   const parsed = useMemo(() => parseUnified(unified || ''), [unified]);
+  // 大 diff 窗口化：一次只渲染有限行，避免 10k 行 diff 产生数万个 DOM 节点和长任务。
+  // 暂存按钮仍按 hunk 提供，不受折叠影响。
+  const [visibleLines, setVisibleLines] = useState(INITIAL_DIFF_LINES);
+  useEffect(() => { setVisibleLines(INITIAL_DIFF_LINES); }, [unified]);
 
   if (binary) {
     return <div className="diff-empty">二进制文件，无法以文本方式显示差异。</div>;
@@ -103,6 +107,10 @@ export function DiffView(props: {
   if (!unified || !unified.trim()) {
     return <div className="diff-empty">没有可显示的文本差异。</div>;
   }
+
+  const totalLines = parsed.hunks.reduce((n, h) => n + h.lines.length, 0);
+  const hiddenLines = Math.max(totalLines - visibleLines, 0);
+  let remaining = visibleLines;
 
   return (
     <div className="diff">
@@ -114,6 +122,8 @@ export function DiffView(props: {
       {parsed.hunks.map((h, hi) => {
         const busy = hunkBusy === hi;
         const stageLabel = staged ? (props.unstageLabel || '取消暂存此块') : (props.stageLabel || '暂存此块');
+        const shown = Math.min(h.lines.length, Math.max(remaining, 0));
+        remaining -= shown;
         return (
           <div className="hunk" key={hi}>
             <div className="hunk__head">
@@ -132,7 +142,7 @@ export function DiffView(props: {
               )}
             </div>
             <div className="hunk__lines">
-              {h.lines.map((ln, li) => (
+              {h.lines.slice(0, shown).map((ln, li) => (
                 <div key={li} className={'diff-line diff-line--' + (ln.kind === 'ctx' ? 'ctx' : ln.kind === 'add' ? 'add' : ln.kind === 'del' ? 'del' : 'nonewline')}>
                   <span className="diff-line__no">{ln.oldNo ?? ''}</span>
                   <span className="diff-line__no">{ln.newNo ?? ''}</span>
@@ -140,10 +150,23 @@ export function DiffView(props: {
                   <span className="diff-line__text">{ln.text}</span>
                 </div>
               ))}
+              {shown < h.lines.length && (
+                <div className="hunk__more">… 这一块还有 {h.lines.length - shown} 行未显示</div>
+              )}
             </div>
           </div>
         );
       })}
+      {hiddenLines > 0 && (
+        <div className="diff-more">
+          <span>还有 {hiddenLines} 行未显示</span>
+          <button type="button" className="btn btn--sm" onClick={() => setVisibleLines((n) => n + DIFF_LINE_STEP)}>再显示 {Math.min(DIFF_LINE_STEP, hiddenLines)} 行</button>
+          <button type="button" className="btn btn--sm btn--ghost" onClick={() => setVisibleLines(totalLines)}>全部显示</button>
+        </div>
+      )}
     </div>
   );
 }
+
+const INITIAL_DIFF_LINES = 240;
+const DIFF_LINE_STEP = 480;

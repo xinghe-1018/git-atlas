@@ -49,6 +49,9 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
   blamePathRef.current = blamePath;
   const [blame, setBlame] = useState<BlameLine[] | null>(null);
   const [blameLoading, setBlameLoading] = useState(false);
+  const [blameVisible, setBlameVisible] = useState(300);
+  const [blameHasMore, setBlameHasMore] = useState(false);
+  const [blameMoreLoading, setBlameMoreLoading] = useState(false);
 
   const [prompt, setPrompt] = useState<null | { kind: 'branch' | 'tag'; sha: string }>(null);
   const [busy, setBusy] = useState(false);
@@ -187,13 +190,33 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
     if (!blamePath.trim() || !selectedSha) return;
     setBlameLoading(true);
     setBlame(null);
+    setBlameVisible(300);
     try {
-      const res = await api.blame(repo, blamePath.trim(), selectedSha);
+      // 只取首窗（300 行），其余按需续读；避免 5k 行文件一次加载整份 blame。
+      const res = await api.blame(repo, blamePath.trim(), selectedSha, { offset: 0, limit: 300 });
       setBlame(res.lines);
+      setBlameHasMore(!!res.hasMore);
     } catch (e) {
       toast.error('行级追溯失败', errorDetail(e) || errorText(e));
     } finally {
       setBlameLoading(false);
+    }
+  };
+
+  const loadMoreBlame = async (all = false) => {
+    if (!blame || !selectedSha || blameMoreLoading) return;
+    setBlameMoreLoading(true);
+    try {
+      const res = all
+        ? await api.blame(repo, blamePath.trim(), selectedSha)
+        : await api.blame(repo, blamePath.trim(), selectedSha, { offset: blame.length, limit: 500 });
+      setBlame((prev) => all ? res.lines : [...(prev ?? []), ...res.lines]);
+      setBlameHasMore(all ? false : !!res.hasMore);
+      setBlameVisible(all ? res.lines.length : (n) => n + 500);
+    } catch (e) {
+      toast.error('行级追溯失败', errorDetail(e) || errorText(e));
+    } finally {
+      setBlameMoreLoading(false);
     }
   };
 
@@ -448,8 +471,9 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                     : !blame ? null
                       : blame.length === 0 ? <div className="diff-empty">该文件在此提交中为空，没有可追溯的行。</div>
                         : (
+                          <>
                           <div className="blame">
-                            {blame.map((l) => (
+                            {blame.slice(0, blameVisible).map((l) => (
                               <div key={l.line} className="blame__row">
                                 <span className="blame__no">{l.line}</span>
                                 <span className="blame__sha mono" title={l.sha + ' · ' + l.summary}>{l.shortSha}</span>
@@ -459,6 +483,14 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                               </div>
                             ))}
                           </div>
+                          {(blame.length > blameVisible || blameHasMore) && (
+                            <div className="blame-more">
+                              <span>已显示 {Math.min(blameVisible, blame.length)} 行{blameHasMore ? '（还有更多）' : ''}</span>
+                              <button type="button" className="btn btn--sm" onClick={() => void loadMoreBlame(false)} disabled={blameMoreLoading}>{blameMoreLoading && <Spinner size={12} />} 再显示 500 行</button>
+                              <button type="button" className="btn btn--sm btn--ghost" onClick={() => void loadMoreBlame(true)} disabled={blameMoreLoading}>全部显示</button>
+                            </div>
+                          )}
+                          </>
                         )}
                 </div>
               )}

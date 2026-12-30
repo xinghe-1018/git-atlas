@@ -75,7 +75,7 @@
   - refs 解析 `%D`：`HEAD -> main`→ head+branch；`origin/main`→ remote；`tag: v1`→ tag。
 - `GET /api/history/commit?repo=&sha=` → `CommitDetail`（`git show --format=... --numstat --name-status --patch` 或分多次；`files` 含每文件增删行数；`diff` 为 unified 文本；合并提交 `git show -m --first-parent` 取第一父 diff 或 `--cc` 均可，保证有内容即可）
 - `GET /api/history/file-diff?repo=&sha=&path=` → `{ path, unified, binary }`（`git show <sha> --format= -- <path>`）
-- `GET /api/history/blame?repo=&path=&rev=` → `{ lines: BlameLine[] }`（`git blame --line-porcelain [rev] -- path`）
+- `GET /api/history/blame?repo=&path=&rev=&offset=&limit=` → `{ lines: BlameLine[], hasMore? }`（`git blame --line-porcelain [rev] -- path`）；带 `offset` 或 `limit` 时服务端用 `-L offset+1,+limit+1` 只计算并返回该窗口（limit 上限 2000，多取 1 行判断 `hasMore`），不带则保持旧行为返回全部行。
 - `GET /api/history/file-history?repo=&path=&limit=50` → `LogResult`（`git log --follow -- path`，可选）
 
 ## 分支 Branches

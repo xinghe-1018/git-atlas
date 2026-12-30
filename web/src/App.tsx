@@ -237,19 +237,25 @@ function Shell() {
       if (Date.now() - lastSnapAtRef.current < 1200) return;
       if (document.visibilityState === 'visible') void loadSnapshot(repo, false, true, true);
     };
-    const id = window.setInterval(tick, 12000);
     window.addEventListener('focus', tick);
     document.addEventListener('visibilitychange', tick);
-    // SSE 仓库事件：文件/引用变化（含外部 git 操作）推送后立即拉快照；连接断开时自动重连，12s 轮询兜底。
+    // SSE 仓库事件：文件/引用变化（含外部 git 操作）推送后立即拉快照。
+    // SSE 在线时不做周期轮询（空闲 0 次 git 进程）；连接断开/尚未连上时回退 12s 轮询，EventSource 会自动重连。
+    let pollId: number | null = null;
+    const startPoll = () => { if (pollId === null) pollId = window.setInterval(tick, 12000); };
+    const stopPoll = () => { if (pollId !== null) { window.clearInterval(pollId); pollId = null; } };
+    startPoll();
     let es: EventSource | null = null;
     try {
       es = new EventSource(`/api/events?repo=${encodeURIComponent(repo)}`);
+      es.onopen = () => stopPoll();
+      es.onerror = () => startPoll();
       es.addEventListener('change', () => {
         if (document.visibilityState === 'visible') void loadSnapshot(repo, false, true, true);
       });
     } catch { es = null; }
     return () => {
-      window.clearInterval(id);
+      stopPoll();
       window.removeEventListener('focus', tick);
       document.removeEventListener('visibilitychange', tick);
       es?.close();
