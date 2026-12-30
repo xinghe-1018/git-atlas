@@ -25,7 +25,7 @@
 - 全盘仓库扫描：`POST /api/repos/scan` 支持 `scope: "all"`（扫描本机所有磁盘根，预算 300000 目录 / 120s / 5000 仓库、深度 8）；扫描中仓库目录实时逐行显示新发现的项目，切走页面或打开仓库不取消扫描；成功后整体替换 discovered，并把上次扫描范围记入 `RepoCatalogView.scanScope`。
 - GitHub 登录与导入：欢迎页新增「从 GitHub 导入」，用个人访问令牌登录后列出 / 搜索账号可见仓库，点一行克隆到 `~/GitAtlas/<repo>` 并直接打开；登录后 clone / fetch / pull / push 等自动注入仅对 `https://github.com/` 生效的认证；令牌只保存在状态目录 `credentials.json`，可一键退出登录。
 - GitHub 相关 API：`GET /api/github/status`、`POST /api/github/login`、`POST /api/github/logout`、`GET /api/github/repos`、`POST /api/github/import`；新增 `tests/github.test.ts` 用本地 mock API 与裸仓库覆盖登录、列表、搜索、导入、失败清理与令牌隔离。
-- 项目数据仪表盘：GitHub 导入完成后自动打开，也可从极简顶栏脉冲图标、「更多 → 项目数据」或专业模式侧栏「项目数据」进入；展示 Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI、近 52 周提交与代码增删图、语言构成、贡献者、Issue 与 PR 开闭、发布版本、分支、标签、最近提交；GitHub 与本机数据合并，部分接口失败或无远端时降级。新 API：`GET /api/github/insights`。
+- 项目数据仪表盘：GitHub 导入完成后自动打开，也可从极简顶栏脉冲图标、「更多 → 项目数据」或专业模式侧栏「项目数据」进入；展示 Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI、近 52 周提交与代码增删折线图（可切换）、语言构成环形图、贡献者条形图、Issue 与 PR 开闭圆环、发布版本、分支与标签、最近提交；桌面压缩到一屏到一屏半，窄屏单列；GitHub 与本机数据合并，部分接口失败或无远端时降级。新 API：`GET /api/github/insights`。
 - 新增 `server/git/proxy.ts`（代理解析）与 `tests/proxy.test.ts`、`tests/insights.test.ts`。
 - 体验升级准备：`docs/EXPERIENCE-UPGRADE.md`（P0 / P1 / P2 大纲、8 条原则 × 状态矩阵验收、100× 定义与风险对策）。
 - 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
@@ -51,6 +51,8 @@
 - 极简工作台改为紧凑单屏信息架构：顶栏承载项目 / 分支 / 同步 / 刷新 / 更多，主区由状态行、单行保存、版本时间线与内联详情组成，同步与更多不再占用底部标签栏。
 
 ### Fixed
+- 修复项目数据里 GitHub 代码增删统计把 API 返回的负删除行数直接相加、导致删除合计与图表提示出现双重负号的问题（服务端统一转为非负行数）；少于 0.1% 的语言占比显示为 `<0.1%` 而不是 `0.0%`。
+- 修复项目数据页在极简模式下同时显示顶栏返回按钮与页头返回箭头的问题。
 - 修复提交详情里「作者时间」「提交时间」重复显示一次 HH:mm 的问题（现为 `YYYY-MM-DD HH:mm:ss`）。
 - 修复历史视图 blame 日期列宽不足（16 字符时间戳换行）导致相邻行文字重叠的问题。
 - 修复交互式变基在冲突后继续时自定义 reword / squash 消息错位或被原始消息覆盖的问题（消息编辑器按被编辑的原始说明匹配事件，commit 注释不参与匹配）。

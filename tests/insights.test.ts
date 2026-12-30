@@ -113,7 +113,8 @@ async function startMockApi(): Promise<void> {
     res.json([{ week: weekB, total: 3, days: [0, 0, 0, 0, 0, 0, 0] }, { week: weekA, total: 5, days: [0, 0, 0, 0, 0, 0, 0] }]);
   });
   app.get('/repos/octo/hello/stats/code_frequency', (_req, res) => {
-    res.json([[weekB, 10, 2], [weekA, 20, 5]]);
+    // 真实 GitHub API 的删除行数为负数
+    res.json([[weekB, 10, -2], [weekA, 20, -5]]);
   });
   app.get('/repos/octo/hello/releases', (_req, res) => {
     res.json([

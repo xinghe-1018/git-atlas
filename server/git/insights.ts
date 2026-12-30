@@ -416,12 +416,13 @@ function parseCodeFrequency(raw: unknown[]): Map<number, { additions: number; de
     if (Array.isArray(item)) {
       week = typeof item[0] === 'number' ? item[0] : null;
       additions = asNumber(item[1]);
-      deletions = asNumber(item[2]);
+      // GitHub code_frequency 的 deletions 为负数，这里统一成非负的删除行数
+      deletions = Math.abs(asNumber(item[2]));
     } else if (item && typeof item === 'object') {
       const obj = item as Record<string, unknown>;
       week = typeof obj.week === 'number' ? obj.week : null;
       additions = asNumber(obj.additions);
-      deletions = asNumber(obj.deletions);
+      deletions = Math.abs(asNumber(obj.deletions));
     }
     if (week !== null) map.set(week, { additions, deletions });
   }

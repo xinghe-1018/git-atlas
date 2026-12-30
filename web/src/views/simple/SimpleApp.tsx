@@ -329,7 +329,7 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
         <div className="sm-container">
           {insightsOpen ? (
             <Suspense fallback={<div className="sm-loading sm-loading--page"><Loader2 size={14} className="sm-spin" /> 正在加载…</div>}>
-              <InsightsView repo={repo} revision={revision} onBack={() => setInsightsOpen(false)} />
+              <InsightsView repo={repo} revision={revision} />
             </Suspense>
           ) : (
           <>
