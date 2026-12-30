@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, Clock, Download, FolderOpen, FolderPlus } from 'lucide-react';
+import { ArrowRight, Download, FolderOpen, FolderPlus, Loader2 } from 'lucide-react';
 import type { RecentRepo, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api } from '../../api';
-import { RepoModal, type RepoModalMode } from '../../components/RepoModal';
-import { Spinner } from '../../components/ui';
 import { parentPath, relTime } from '../../lib/format';
 import { SmLogo } from './SmLogo';
+import { SmError } from './SmError';
 import { SimpleFolderModal } from './SimpleFolderModal';
+import { SimpleCreateModal } from './SimpleCreateModal';
 import { plainError, type PlainError } from './shared';
 
 export function SimpleWelcome({ onOpened, onEnterPro }: {
@@ -16,11 +16,11 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
   const [recent, setRecent] = useState<RecentRepo[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [folderOpen, setFolderOpen] = useState(false);
-  const [repoModal, setRepoModal] = useState<RepoModalMode | null>(null);
+  const [createMode, setCreateMode] = useState<'init' | 'clone' | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState<PlainError | null>(null);
 
-  const load = async () => {
+  async function load() {
     try {
       const res = await api.listRepos();
       setRecent(res.recent);
@@ -29,10 +29,10 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
     } finally {
       setLoading(false);
     }
-  };
+  }
   useEffect(() => { void load(); }, []);
 
-  const openRecent = async (r: RecentRepo) => {
+  async function openRecent(r: RecentRepo) {
     if (opening) return;
     setOpening(r.path);
     setError(null);
@@ -45,7 +45,7 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
     } finally {
       setOpening(null);
     }
-  };
+  }
 
   const list = recent ?? [];
   const latest = list.find((r) => r.exists !== false);
@@ -55,63 +55,64 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
     <div className="sm-welcome">
       <header className="sm-welcome__top">
         <div className="sm-welcome__brand">
-          <SmLogo size={44} id="sm-welcome-logo" />
+          <SmLogo size={22} id="sm-welcome-logo" />
           <span>GitAtlas</span>
         </div>
-        <button type="button" className="sm-link sm-welcome__pro" onClick={onEnterPro}>专业模式</button>
+        <button type="button" className="sm-textbtn sm-welcome__pro" onClick={onEnterPro}>专业模式</button>
       </header>
 
       <main className="sm-welcome__inner">
-        <h1 className="sm-welcome__title">打开一个项目</h1>
-
-        <button type="button" className="sm-btn sm-btn--primary sm-btn--hero sm-welcome__primary"
-          onClick={() => { setError(null); setFolderOpen(true); }}>
-          <FolderOpen size={30} /> 打开项目文件夹
-        </button>
+        <h1 className="sm-welcome__title">打开项目</h1>
 
         <div className="sm-welcome__actions">
-          <button type="button" className="sm-btn sm-btn--secondary" onClick={() => { setError(null); setRepoModal('init'); }}>
-            <FolderPlus size={22} /> 新建项目
+          <button
+            type="button"
+            className="sm-btn sm-btn--primary"
+            onClick={() => { setError(null); setFolderOpen(true); }}
+          >
+            <FolderOpen size={15} /> 选择文件夹
           </button>
-          <button type="button" className="sm-btn sm-btn--secondary" onClick={() => { setError(null); setRepoModal('clone'); }}>
-            <Download size={22} /> 从网上下载项目
+          <button type="button" className="sm-btn sm-btn--secondary" onClick={() => { setError(null); setCreateMode('init'); }}>
+            <FolderPlus size={15} /> 新建项目
+          </button>
+          <button type="button" className="sm-btn sm-btn--secondary" onClick={() => { setError(null); setCreateMode('clone'); }}>
+            <Download size={15} /> 从网上下载
           </button>
         </div>
 
-        {error && (
-          <div className="sm-error" role="alert">
-            <AlertTriangle size={22} />
-            <div>
-              <div className="sm-error__title">{error.title}</div>
-              {error.detail && <details className="sm-details"><summary>技术细节</summary><pre>{error.detail}</pre></details>}
-            </div>
-          </div>
-        )}
+        {error && <SmError error={error} onDismiss={() => setError(null)} />}
 
         <section className="sm-welcome__recent" aria-label="最近打开过">
           <h2 className="sm-welcome__recent-title">最近打开过</h2>
           {loading ? (
-            <div className="sm-loading"><Spinner size={20} /> 正在读取…</div>
+            <div className="sm-loading">
+              <Loader2 size={14} className="sm-spin" /> 正在读取…
+            </div>
           ) : list.length === 0 ? (
-            <div className="sm-empty-inline">还没有打开过项目。</div>
+            <div className="sm-empty">还没有打开过项目。</div>
           ) : (
-            <div className="sm-recent-list">
+            <div className="sm-recent" role="list">
               {list.slice(0, 6).map((r) => {
                 const gone = r.exists === false;
                 return (
-                  <button key={r.path} type="button" className="sm-recent-row" disabled={!!opening}
-                    onClick={() => void openRecent(r)} title={r.path}>
-                    <span className="sm-recent-row__icon"><FolderOpen size={26} /></span>
-                    <span className="sm-recent-row__body">
-                      <span className="sm-recent-row__name">{r.name}</span>
-                      <span className="sm-recent-row__path">{r.path}</span>
-                      <span className="sm-recent-row__time">
-                        <Clock size={14} /> {gone ? '文件夹找不到了' : relTime(new Date(r.lastOpened).toISOString())}
-                      </span>
+                  <button
+                    key={r.path}
+                    type="button"
+                    className="sm-recent__row"
+                    role="listitem"
+                    disabled={!!opening}
+                    onClick={() => void openRecent(r)}
+                    title={r.path}
+                  >
+                    <FolderOpen size={15} className="sm-recent__icon" aria-hidden="true" />
+                    <span className="sm-recent__body">
+                      <span className="sm-recent__name">{r.name}</span>
+                      <span className="sm-recent__path">{r.path}</span>
                     </span>
-                    <span className="sm-recent-row__arrow">
-                      {opening === r.path ? <Spinner size={20} /> : <ArrowRight size={24} />}
-                    </span>
+                    <span className="sm-recent__time">{gone ? '文件夹找不到了' : relTime(new Date(r.lastOpened).toISOString())}</span>
+                    {opening === r.path
+                      ? <Loader2 size={14} className="sm-spin sm-recent__arrow" aria-hidden="true" />
+                      : <ArrowRight size={14} className="sm-recent__arrow" aria-hidden="true" />}
                   </button>
                 );
               })}
@@ -127,11 +128,11 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
           onOpened={(repo, status) => { setFolderOpen(false); onOpened(repo, status); }}
         />
       )}
-      {repoModal && (
-        <RepoModal
-          mode={repoModal}
-          onClose={() => setRepoModal(null)}
-          onDone={(repo, status) => { setRepoModal(null); onOpened(repo, status); }}
+      {createMode && (
+        <SimpleCreateModal
+          mode={createMode}
+          onClose={() => setCreateMode(null)}
+          onOpened={(repo, status) => { setCreateMode(null); onOpened(repo, status); }}
         />
       )}
     </div>

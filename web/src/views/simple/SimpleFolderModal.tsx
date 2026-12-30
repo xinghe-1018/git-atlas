@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ArrowUp, CheckCircle2, Folder, FolderOpen, RefreshCw } from 'lucide-react';
+import { ArrowUp, CheckCircle2, Folder, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
 import type { FsListResult, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api } from '../../api';
 import { Modal } from '../../components/Modal';
-import { Spinner } from '../../components/ui';
+import { SmError } from './SmError';
 import { plainError, type PlainError } from './shared';
 
-/** 大按钮、大字的文件夹选择器：点文件夹进入，进入项目后点「打开这个文件夹」。 */
+/** 紧凑的文件夹选择器：点文件夹进入，进到项目后打开。 */
 export function SimpleFolderModal({ startPath, onClose, onOpened }: {
   startPath?: string | null;
   onClose: () => void;
@@ -37,7 +37,7 @@ export function SimpleFolderModal({ startPath, onClose, onOpened }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openPath = async (path: string) => {
+  async function openPath(path: string) {
     const p = path.trim();
     if (!p || opening) return;
     setOpening(true);
@@ -50,14 +50,13 @@ export function SimpleFolderModal({ startPath, onClose, onOpened }: {
     } finally {
       setOpening(false);
     }
-  };
+  }
 
   return (
     <Modal
-      title="打开项目文件夹"
-      icon={<FolderOpen size={20} />}
+      title="打开项目"
+      icon={<FolderOpen size={16} />}
       onClose={() => { if (!opening) onClose(); }}
-      size="wide"
       closeOnOverlay={!opening}
       footer={<button type="button" className="btn" disabled={opening} onClick={onClose}>取消</button>}
     >
@@ -65,48 +64,63 @@ export function SimpleFolderModal({ startPath, onClose, onOpened }: {
         <div className="sm-folder__bar">
           <button
             type="button"
-            className="sm-folder__up"
+            className="sm-textbtn sm-folder__up"
             disabled={!fs?.parent || loading || opening}
             onClick={() => { if (fs?.parent) void browse(fs.parent); }}
           >
-            <ArrowUp size={20} /> 上一级
+            <ArrowUp size={13} /> 上一级
           </button>
-          <button type="button" className="sm-icon-btn" aria-label="刷新文件夹" title="刷新" disabled={loading} onClick={() => void browse(fs?.path)}>
-            <RefreshCw size={18} />
+          <span className="sm-folder__path" title={fs?.path || ''}>{fs?.path || '正在读取…'}</span>
+          <button
+            type="button"
+            className="sm-icon-btn"
+            aria-label="刷新文件夹"
+            title="刷新"
+            disabled={loading}
+            onClick={() => void browse(fs?.path)}
+          >
+            <RefreshCw size={14} className={loading ? 'sm-spin' : undefined} />
           </button>
         </div>
-        <div className="sm-folder__path" title={fs?.path || ''}>{fs?.path || '正在读取…'}</div>
 
-        {error && (
-          <div className="sm-error" role="alert">
-            <AlertTriangle size={22} />
-            <div>
-              <div className="sm-error__title">{error.title}</div>
-              {error.detail && <details className="sm-details"><summary>技术细节</summary><pre>{error.detail}</pre></details>}
-            </div>
+        {error && <SmError error={error} onDismiss={() => setError(null)} />}
+
+        {fs?.isRepo && (
+          <div className="sm-folder__openrow">
+            <span className="sm-folder__isrepo"><CheckCircle2 size={13} /> 这是一个项目</span>
+            <button
+              type="button"
+              className="sm-btn sm-btn--primary sm-btn--sm"
+              disabled={opening}
+              onClick={() => void openPath(fs.path)}
+            >
+              {opening ? <Loader2 size={13} className="sm-spin" /> : null}
+              {opening ? '正在打开' : '打开这个项目'}
+            </button>
           </div>
         )}
 
-        {fs?.isRepo && (
-          <button type="button" className="sm-btn sm-btn--primary sm-btn--xl sm-folder__open" disabled={opening} onClick={() => void openPath(fs.path)}>
-            {opening ? <><Spinner size={22} /> 正在打开…</> : <><CheckCircle2 size={24} /> 打开这个文件夹</>}
-          </button>
+        {!fs && loading && (
+          <div className="sm-loading">
+            <Loader2 size={14} className="sm-spin" /> 正在读取文件夹…
+          </div>
         )}
 
-        {loading && !fs ? (
-          <div className="sm-loading"><Spinner size={22} /> 正在读取文件夹…</div>
-        ) : null}
-
         {fs && (
-          <div className="sm-folder__list" role="list" aria-label="文件夹列表">
+          <div className="sm-folder__list" role="group" aria-label="文件夹">
             {fs.dirs.length === 0 ? (
-              <div className="sm-empty-inline">这个文件夹里没有别的文件夹。</div>
+              <div className="sm-folder__empty">里面没有别的文件夹。</div>
             ) : fs.dirs.map((d) => (
-              <button key={d.path} type="button" className="sm-folder__row" role="listitem" disabled={opening}
-                onClick={() => { setError(null); void browse(d.path); }}>
-                <span className="sm-folder__icon"><Folder size={24} /></span>
+              <button
+                key={d.path}
+                type="button"
+                className="sm-folder__row"
+                disabled={opening}
+                onClick={() => { setError(null); void browse(d.path); }}
+              >
+                <Folder size={14} className="sm-folder__icon" aria-hidden="true" />
                 <span className="sm-folder__name">{d.name}</span>
-                {d.isRepo && <span className="sm-file-tag sm-file-tag--add">项目</span>}
+                {d.isRepo && <span className="sm-tag">项目</span>}
               </button>
             ))}
           </div>
@@ -114,19 +128,38 @@ export function SimpleFolderModal({ startPath, onClose, onOpened }: {
 
         <div className="sm-folder__manual">
           {!manualOpen ? (
-            <button type="button" className="sm-link" onClick={() => { setManualOpen(true); if (fs?.path) setManualPath(fs.path); }}>
+            <button
+              type="button"
+              className="sm-textbtn"
+              onClick={() => { setManualOpen(true); if (fs?.path) setManualPath(fs.path); }}
+            >
               直接输入文件夹路径
             </button>
           ) : (
-            <>
-              <label className="sm-label" htmlFor="sm-manual-path">文件夹路径</label>
-              <input id="sm-manual-path" className="sm-input" value={manualPath} onChange={(e) => setManualPath(e.target.value)}
-                placeholder="例如 D:\\my-project" disabled={opening} autoFocus
-                onKeyDown={(e) => { if (e.key === 'Enter') void openPath(manualPath); }} />
-              <button type="button" className="sm-btn sm-btn--secondary" disabled={opening || !manualPath.trim()} onClick={() => void openPath(manualPath)}>
-                打开这个路径
-              </button>
-            </>
+            <div className="sm-folder__manualform">
+              <label className="sm-field__label" htmlFor="sm-manual-path">文件夹路径</label>
+              <div className="sm-field__row">
+                <input
+                  id="sm-manual-path"
+                  className="sm-input"
+                  value={manualPath}
+                  onChange={(e) => setManualPath(e.target.value)}
+                  placeholder="例如 D:\my-project"
+                  disabled={opening}
+                  autoFocus
+                  spellCheck={false}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void openPath(manualPath); }}
+                />
+                <button
+                  type="button"
+                  className="sm-btn sm-btn--secondary"
+                  disabled={opening || !manualPath.trim()}
+                  onClick={() => void openPath(manualPath)}
+                >
+                  打开
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

@@ -253,7 +253,8 @@ export async function controlOperation(repo: string, action: OperationAction): P
   }
   // continue
   if (op.type === 'rebase') return runOp(repo, ['rebase', '--continue'], { conflict: true, env });
-  if (op.type === 'merge') return runOp(repo, ['commit', '--no-edit'], { conflict: true });
+  // --cleanup=strip：解决冲突后 MERGE_MSG 里残留的 “# Conflicts:” 注释行必须清掉。
+  if (op.type === 'merge') return runOp(repo, ['commit', '--no-edit', '--cleanup=strip'], { conflict: true });
   if (op.type === 'cherry-pick') return runOp(repo, ['cherry-pick', '--continue'], { conflict: true, env });
   if (op.type === 'revert') return runOp(repo, ['revert', '--continue'], { conflict: true, env });
   if (op.type === 'am') return runOp(repo, ['am', '--continue'], { conflict: true, env });

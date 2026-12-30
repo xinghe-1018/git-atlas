@@ -304,6 +304,8 @@ test('merge conflict: list/file, resolve ours/theirs/content/both, continue, abo
   assert.equal(cont.ok, true);
   const mergeCommit = gitSync(repo, ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(/\s+/);
   assert.equal(mergeCommit.length, 3);
+  const mergeBody = gitSync(repo, ['log', '-1', '--format=%B']);
+  assert.ok(!/^# Conflicts:/m.test(mergeBody), 'merge commit message should not keep conflict comments');
   assert.equal((await ops.listConflicts(repo)).operation, null);
 
   // abort path

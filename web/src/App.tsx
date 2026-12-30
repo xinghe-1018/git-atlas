@@ -52,7 +52,7 @@ function getInitialMode(): 'simple' | 'pro' {
   try {
     if (localStorage.getItem('gitatlas.mode') === 'pro') return 'pro';
   } catch { /* ignore */ }
-  // 默认进入简单模式；专业模式是可选入口，并记住上次选择。
+  // 默认进入极简模式；专业模式是可选入口，并记住上次选择。
   return 'simple';
 }
 
@@ -407,8 +407,8 @@ function Shell() {
         </nav>
 
         <div className="sidebar__foot">
-          <button type="button" className="mode-return" onClick={enterSimple} title="切换回大字、少选项的简单模式">
-            <Sparkles size={13} /> 返回简单模式
+          <button type="button" className="mode-return" onClick={enterSimple} title="切换到极简模式">
+            <Sparkles size={13} /> 返回极简模式
           </button>
           {info && (
             <div className="user" title={info.user.name + ' <' + info.user.email + '>'}>

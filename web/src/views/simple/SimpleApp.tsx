@@ -1,23 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDownToLine, CloudUpload, History, LayoutGrid, RefreshCw, Save } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
-import type { ViewKey } from '../../view-types';
+import {
+  AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
+  FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Sparkles, Tag, Wrench,
+} from 'lucide-react';
+import { api } from '../../api';
 import { parentPath } from '../../lib/format';
+import type { ViewKey } from '../../view-types';
+import { Menu } from '../../components/Menu';
 import { SmLogo } from './SmLogo';
+import { SmError } from './SmError';
+import { SimpleComposer } from './SimpleComposer';
+import { SimpleTimeline } from './SimpleTimeline';
+import { SimpleConflictPanel } from './SimpleConflictPanel';
 import { SimpleFolderModal } from './SimpleFolderModal';
-import { SimpleSaveView } from './SimpleSaveView';
-import { SimpleHistoryView } from './SimpleHistoryView';
-import { SimpleSyncView } from './SimpleSyncView';
-import { SimpleMoreView } from './SimpleMoreView';
-import { SimpleConflictsView } from './SimpleConflictsView';
-import { operationWord, type SimpleTab, type SimpleViewProps } from './shared';
+import { SimpleConnectModal } from './SimpleConnectModal';
+import { operationWord, plainError, type PlainError, type SimpleViewProps } from './shared';
 
-const NAV: { key: SimpleTab; label: string; icon: typeof Save }[] = [
-  { key: 'save', label: '保存修改', icon: Save },
-  { key: 'history', label: '历史记录', icon: History },
-  { key: 'sync', label: '上传下载', icon: CloudUpload },
-  { key: 'more', label: '更多功能', icon: LayoutGrid },
-];
+interface Notice { text: string; tone: 'ok' | 'warn' }
 
 export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, onEnterPro }: {
   repo: string;
@@ -28,135 +28,272 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
   onOpenRepo: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
   onEnterPro: (view?: ViewKey) => void;
 }) {
-  const conflictCount = status?.counts.conflicted ?? 0;
-  const behind = info.behind || 0;
-  const initialTab = (): SimpleTab => (
-    conflictCount > 0 ? 'conflicts'
-      : status && !status.clean ? 'save'
-        : behind > 0 ? 'sync'
-          : 'history'
-  );
-  const [tab, setTab] = useState<SimpleTab>(initialTab);
-  const choseTabRef = useRef(false);
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<PlainError | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const refreshTimer = useRef<number | null>(null);
 
-  // 首次拿到状态时按「有冲突→冲突，有修改→保存，其余→历史」落位；
-  // 之后从“干净的历史页”发现新改动时自动回到保存页，但保存成功后留在保存页显示成功状态。
-  useEffect(() => {
-    if (choseTabRef.current || !status) return;
-    if (conflictCount > 0) { setTab((t) => (t === 'conflicts' ? t : 'conflicts')); return; }
-    if (!status.clean) { if (tab === 'history') setTab('save'); return; }
-    // 打开项目时若发现网上有还没下载的保存，直接落到上传下载页，避免用户错过。
-    if (behind > 0 && tab === 'history') setTab('sync');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, conflictCount, tab, behind]);
+  useEffect(() => () => {
+    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+  }, []);
 
   useEffect(() => {
-    if (conflictCount > 0 && tab !== 'conflicts' && tab !== 'more') setTab('conflicts');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conflictCount]);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
-  const goTab = (t: SimpleTab) => {
-    choseTabRef.current = true;
-    if (t === 'save' && conflictCount > 0) { setTab('conflicts'); return; }
-    setTab(t);
-  };
+  function showNotice(text: string, tone: 'ok' | 'warn' = 'ok') {
+    setError(null);
+    setNotice({ text, tone });
+  }
 
-  const doRefresh = () => {
+  function doRefresh() {
     setRefreshing(true);
     refresh();
-    window.setTimeout(() => setRefreshing(false), 700);
-  };
+    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = window.setTimeout(() => setRefreshing(false), 700);
+  }
+
+  const conflictCount = status?.counts.conflicted ?? 0;
+  const ahead = info.ahead || 0;
+  const behind = info.behind || 0;
+  const hasRemote = info.remotes.length > 0;
+  const upstreamRemote = info.upstream ? info.upstream.split('/')[0] : null;
+  const remoteName = upstreamRemote && info.remotes.some((r) => r.name === upstreamRemote)
+    ? upstreamRemote
+    : (info.remotes.find((r) => r.name === 'origin')?.name ?? info.remotes[0]?.name ?? 'origin');
+
+  async function sync() {
+    if (syncing) return;
+    setError(null);
+    setNotice(null);
+    if (!info.branch) {
+      onEnterPro('branches');
+      return;
+    }
+    if (!hasRemote) {
+      setConnectOpen(true);
+      return;
+    }
+    setSyncing(true);
+    let pushing = false;
+    try {
+      if (behind > 0) {
+        const res = await api.pull(repo, {
+          remote: remoteName,
+          branch: info.upstream ? undefined : info.branch,
+          mode: 'merge',
+          autostash: true,
+        });
+        if (res.conflicted) {
+          showNotice('两边改到了同一处，请选择保留哪个版本。', 'warn');
+          refresh();
+        } else if (res.ok === false) {
+          setError(plainError(res, '没能下载，请再试一次。'));
+          refresh();
+        } else {
+          showNotice('已经下载到电脑了。');
+          refresh();
+        }
+      } else if (ahead > 0 || !info.upstream) {
+        pushing = true;
+        const res = await api.push(repo, {
+          remote: remoteName,
+          branch: info.branch,
+          setUpstream: !info.upstream,
+          forceWithLease: false,
+          tags: false,
+        });
+        if (res.ok === false) {
+          // 推送被拒通常是因为网上有本地还没见过的新保存：补一次 fetch，
+          // 让顶栏从「上传」切成「下载」，否则会卡在“先下载再上传”却没有下载入口。
+          try { await api.fetchRemote(repo, remoteName, false); } catch { /* 保留原始推送错误 */ }
+          setError(plainError(res, '没能上传，请再试一次。'));
+          refresh();
+        } else if (/Everything up-to-date/i.test(res.output || '')) {
+          showNotice('网上已经是最新的了。');
+          refresh();
+        } else {
+          showNotice('已经上传到网上了。');
+          refresh();
+        }
+      } else {
+        const res = await api.fetchRemote(repo, remoteName, false);
+        if (res.ok === false) {
+          setError(plainError(res, '没能检查网上的内容，请再试一次。'));
+        } else {
+          showNotice('已经检查过了。');
+        }
+        refresh();
+      }
+    } catch (err) {
+      // 推送被拒通常是 HTTP 422：网上有本地还没见过的新保存。补一次 fetch，
+      // 否则顶栏仍停在「上传」，用户会卡在“先下载再上传”却没有下载入口。
+      if (pushing) {
+        try { await api.fetchRemote(repo, remoteName, false); } catch { /* 保留原始推送错误 */ }
+      }
+      setError(plainError(err, pushing ? '没能上传，请再试一次。' : behind > 0 ? '没能下载，请再试一次。' : '没能完成，请再试一次。'));
+      refresh();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const op = info.operation;
+  let syncLabel: string;
+  let syncCls: string;
+  let syncIcon: ReactNode;
+  let syncTitle: string;
+  let syncAction = () => { void sync(); };
+  if (op) {
+    // 合并/变基等进行中时禁用同步，避免在未完成的操作上再拉取或推送。
+    syncLabel = operationWord(op.type) + '中';
+    syncCls = 'sm-sync--none';
+    syncIcon = <Loader2 size={13} className="sm-spin" />;
+    syncTitle = '先处理完当前操作';
+    syncAction = () => {};
+  } else if (!info.branch) {
+    syncLabel = '选择分支';
+    syncCls = 'sm-sync--none';
+    syncIcon = <GitBranch size={13} />;
+    syncTitle = '选择或新建一个分支';
+    syncAction = () => onEnterPro('branches');
+  } else if (behind > 0) {
+    syncLabel = syncing ? '下载中' : `下载 ${behind} 次`;
+    syncCls = 'sm-sync--down';
+    syncIcon = syncing ? <Loader2 size={13} className="sm-spin" /> : <ArrowDownToLine size={13} />;
+    syncTitle = '网上有新的保存还没下载';
+  } else if (!hasRemote) {
+    syncLabel = '上传到网上';
+    syncCls = 'sm-sync--up';
+    syncIcon = <CloudUpload size={13} />;
+    syncTitle = '连接网上保存位置并上传';
+  } else if (ahead > 0 || !info.upstream) {
+    syncLabel = syncing ? '上传中' : ahead > 0 ? `上传 ${ahead} 次` : '上传到网上';
+    syncCls = 'sm-sync--up';
+    syncIcon = syncing ? <Loader2 size={13} className="sm-spin" /> : <CloudUpload size={13} />;
+    syncTitle = '电脑上有还没上传的保存';
+  } else {
+    syncLabel = syncing ? '检查中' : '已同步';
+    syncCls = 'sm-sync--ok';
+    syncIcon = syncing ? <Loader2 size={13} className="sm-spin" /> : <Check size={13} />;
+    syncTitle = '电脑和网上一样，点击检查新内容';
+  }
 
   const viewProps: SimpleViewProps = {
     repo, info, status, revision, refresh,
-    goTab,
     openPro: (view) => onEnterPro(view),
   };
-
-  const activeTab: SimpleTab = (tab === 'save' && conflictCount > 0) ? 'conflicts' : tab;
-  const op = info.operation;
 
   return (
     <div className="sm-app">
       <header className="sm-top">
         <div className="sm-top__inner">
-          <div className="sm-top__brand">
-            <SmLogo size={36} id="sm-top-logo" />
-            <div className="sm-top__names">
-              <span className="sm-top__name" title={info.path}>{info.name}</span>
-              <span className="sm-top__where">{info.branch || '未命名版本'}</span>
-            </div>
-          </div>
-          <div className="sm-top__actions">
-            <button type="button" className="sm-top__refresh" onClick={doRefresh} aria-label="刷新项目" title="刷新">
-              <RefreshCw size={20} className={refreshing ? 'sm-spin' : undefined} />
-              <span>刷新</span>
+          <div className="sm-top__left">
+            <SmLogo size={22} id="sm-top-logo" />
+            <button
+              type="button"
+              className="sm-repo-btn"
+              title={info.path}
+              aria-label={`切换项目，当前：${info.name}`}
+              onClick={() => setSwitchOpen(true)}
+            >
+              <span className="sm-repo-btn__name">{info.name}</span>
+              <ChevronDown size={13} aria-hidden="true" />
             </button>
-            <button type="button" className="sm-link" onClick={() => onEnterPro()}>专业模式</button>
+            {info.branch && (
+              <span className="sm-branch" title={'分支：' + info.branch}>
+                <GitBranch size={11} aria-hidden="true" />
+                {info.branch}
+              </span>
+            )}
+          </div>
+          <div className="sm-top__right">
+            <button
+              type="button"
+              className={`sm-sync ${syncCls}`}
+              onClick={syncAction}
+              disabled={syncing || !!op}
+              title={syncTitle}
+              aria-label={syncTitle}
+            >
+              {syncIcon}
+              {syncLabel}
+            </button>
+            <button
+              type="button"
+              className="sm-icon-btn"
+              onClick={doRefresh}
+              aria-label="刷新项目"
+              title="刷新"
+            >
+              <RefreshCw size={15} className={refreshing ? 'sm-spin' : undefined} />
+            </button>
+            <Menu
+              align="right"
+              label="更多"
+              trigger={<MoreHorizontal size={16} />}
+              items={[
+                { label: '打开另一个项目', icon: <FolderOpen size={14} />, onClick: () => setSwitchOpen(true) },
+                'sep',
+                { label: '分支和版本', icon: <GitBranch size={14} />, onClick: () => onEnterPro('branches') },
+                { label: '标签', icon: <Tag size={14} />, onClick: () => onEnterPro('tags') },
+                { label: '暂存箱', icon: <Archive size={14} />, onClick: () => onEnterPro('stash') },
+                { label: '逐文件改动', icon: <FilePenLine size={14} />, onClick: () => onEnterPro('working') },
+                { label: '冲突处理', icon: <AlertTriangle size={14} />, onClick: () => onEnterPro('conflicts') },
+                { label: '高级工具', icon: <Wrench size={14} />, onClick: () => onEnterPro('tools') },
+                { label: '操作记录', icon: <ScrollText size={14} />, onClick: () => onEnterPro('journal') },
+                'sep',
+                { label: '专业模式', icon: <Sparkles size={14} />, onClick: () => onEnterPro('working') },
+              ]}
+            />
           </div>
         </div>
       </header>
 
       <main className="sm-main" id="sm-main">
-        {op && tab !== 'conflicts' && (
-          <div className="sm-banner sm-banner--warn" role="status">
-            <AlertTriangle size={24} />
-            <div className="sm-banner__body">
-              <div className="sm-banner__title">还有一次{operationWord(op.type)}没有完成</div>
-              {op.detail && <div className="sm-banner__sub">{op.detail}</div>}
+        <div className="sm-container">
+          {notice && (
+            <div className={`sm-notice sm-notice--${notice.tone}`} role="status">
+              {notice.tone === 'ok' ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+              <span>{notice.text}</span>
             </div>
-            <button type="button" className="sm-btn sm-btn--secondary sm-btn--sm" onClick={() => goTab('conflicts')}>去处理</button>
-          </div>
-        )}
+          )}
+          {error && <SmError error={error} onDismiss={() => setError(null)} />}
 
-        {!status ? (
-          <div className="sm-page-loading">
-            <SmLogo size={56} id="sm-loading-logo" />
-            <p>正在读取项目…</p>
-          </div>
-        ) : tab === 'save' ? (
-          <SimpleSaveView {...viewProps} />
-        ) : tab === 'history' ? (
-          <SimpleHistoryView {...viewProps} />
-        ) : tab === 'sync' ? (
-          <SimpleSyncView {...viewProps} />
-        ) : tab === 'more' ? (
-          <SimpleMoreView {...viewProps} onSwitchRepo={() => setSwitchOpen(true)} />
-        ) : (
-          <SimpleConflictsView {...viewProps} />
-        )}
-      </main>
+          {!status ? (
+            <div className="sm-loading sm-loading--page">
+              <Loader2 size={14} className="sm-spin" /> 正在读取项目…
+            </div>
+          ) : conflictCount > 0 || op ? (
+            <SimpleConflictPanel {...viewProps} onNotice={showNotice} />
+          ) : (
+            <SimpleComposer {...viewProps} />
+          )}
 
-      <nav className="sm-nav" aria-label="主要功能">
-        <div className="sm-nav__inner">
-          {NAV.map((item) => {
-            const Icon = item.icon;
-            const isSaveTab = item.key === 'save';
-            const active = isSaveTab ? (activeTab === 'save' || activeTab === 'conflicts') : activeTab === item.key;
-            const label = isSaveTab && conflictCount > 0 ? '解决冲突' : item.label;
-            return (
-              <button key={item.key} type="button" className={'sm-nav__item' + (active ? ' is-active' : '')}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => goTab(item.key)}>
-                <span className="sm-nav__icon">
-                  {isSaveTab && conflictCount > 0 ? <AlertTriangle size={26} />
-                    : item.key === 'sync' && behind > 0 ? <ArrowDownToLine size={26} /> : <Icon size={26} />}
-                  {(isSaveTab && conflictCount > 0 || item.key === 'sync' && behind > 0) && <span className="sm-nav__dot" aria-hidden="true" />}
-                </span>
-                <span className="sm-nav__label">{item.key === 'sync' && behind > 0 ? '下载新内容' : label}</span>
-              </button>
-            );
-          })}
+          <SimpleTimeline repo={repo} revision={revision} />
         </div>
-      </nav>
+      </main>
 
       {switchOpen && (
         <SimpleFolderModal
           startPath={parentPath(info.path) || info.path}
           onClose={() => setSwitchOpen(false)}
           onOpened={(next, nextStatus) => { setSwitchOpen(false); onOpenRepo(next, nextStatus); }}
+        />
+      )}
+
+      {connectOpen && info.branch && (
+        <SimpleConnectModal
+          repo={repo}
+          branch={info.branch}
+          onClose={() => setConnectOpen(false)}
+          refresh={refresh}
+          onDone={(text) => showNotice(text)}
         />
       )}
     </div>
