@@ -484,6 +484,8 @@ export interface RepoInsights {
   warnings: string[];
   fetchedAt: string;
   cached: boolean;
+  /** 刷新失败时回退到上次缓存的结果。 */
+  stale?: boolean;
 }
 
 // ---------- atomic save / undo-save ----------

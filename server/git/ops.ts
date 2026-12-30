@@ -6,6 +6,8 @@ import { getGitDir, detectOperation, safeRef, requireString } from './repo.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { githubAuthConfigEnv } from './github-auth.ts';
 import { gitProxyEnv } from './proxy.ts';
+import { toRepoRelPath, assertRepoPath, absRepoPath } from './paths.ts';
+import { fileExistsSync } from './repo-paths.ts';
 import type {
   OpResult, RemoteInfo, BranchInfo, BranchesResult, TagInfo, StashEntry, ReflogEntry,
   ConflictFile, ConflictFileContent, RebasePlanCommit, WorktreeInfo, SubmoduleInfo,
@@ -66,9 +68,11 @@ export interface OpRunOptions {
 
 /** 运行可能冲突的操作：冲突返回 Ok(conflicted=true)，真正失败抛 422。 */
 export async function runOp(repo: string, args: string[], opts: OpRunOptions = {}): Promise<OpResult> {
+  const wasConflicted = opts.conflict ? await isConflicted(repo) : false;
   const r = await gitResult(repo, args, { env: opts.env, timeoutMs: opts.timeoutMs, input: opts.input });
   if (r.code === 0) return { ok: true, conflicted: false, output: combineOutput(r) };
-  if (opts.conflict && await isConflicted(repo)) {
+  // 只有当本次调用新产生冲突时才视为“冲突成功”；仓库原本就停在冲突中时，失败必须如实抛出。
+  if (opts.conflict && !wasConflicted && await isConflicted(repo)) {
     return { ok: true, conflicted: true, output: combineOutput(r) };
   }
   throwGit(r);
@@ -76,16 +80,7 @@ export async function runOp(repo: string, args: string[], opts: OpRunOptions = {
 
 /** 仓库内相对路径统一为 posix 形式，拒绝绝对路径与 .. 穿越。 */
 export function toPosixRelPath(input: unknown, field = 'path'): string {
-  const raw = requireString(input, field);
-  const s = raw.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (s.startsWith('/') || /^[A-Za-z]:\//.test(s)) throw badRequest(`无效的 ${field}：${raw}`);
-  const parts = s.split('/').filter((p) => p !== '' && p !== '.');
-  if (parts.length === 0 || parts.some((p) => p === '..')) throw badRequest(`无效的 ${field}：${raw}`);
-  return parts.join('/');
-}
-
-function absRepoPath(repo: string, relPosix: string): string {
-  return path.join(repo, ...relPosix.split('/'));
+  return toRepoRelPath(input, field);
 }
 
 function requireIndex(v: unknown, field = 'index', defaultIndex?: number): number {
@@ -104,8 +99,18 @@ function optionalString(v: unknown): string | undefined {
   return t === '' ? undefined : t;
 }
 
-function isBinaryText(text: string): boolean {
-  return text.includes('\0') || text.includes('\uFFFD');
+const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const gb18030 = new TextDecoder('gb18030', { fatal: false, ignoreBOM: true });
+
+/** 冲突内容解码：NUL 判二进制；非 UTF-8（如 GBK/GB18030 中文文件）按 GB18030 超集解码，不再误判 binary。 */
+function decodeConflictBuffer(buf: Buffer): { text: string | null; binary: boolean } {
+  for (let i = 0; i < Math.min(buf.length, 8000); i++) if (buf[i] === 0) return { text: null, binary: true };
+  try {
+    return { text: utf8Strict.decode(buf), binary: false };
+  } catch {
+    // GBK/GB18030 编码的中文文本：按超集解码（非法序列用替换字符保留可见内容）。
+    return { text: gb18030.decode(buf), binary: false };
+  }
 }
 
 // ---------- branches ----------
@@ -240,27 +245,64 @@ export async function revertCommit(repo: string, input: { sha?: unknown; noCommi
 
 export type OperationAction = 'continue' | 'abort' | 'skip';
 
+const REBASE_STATE_DIR = 'git-atlas-rebase';
+
+async function cleanupRebaseState(repo: string): Promise<void> {
+  try {
+    const gitDir = await getGitDir(repo);
+    await fsp.rm(path.join(gitDir, REBASE_STATE_DIR), { recursive: true, force: true });
+  } catch { /* ignore */ }
+}
+
+/** 交互式 rebase 冲突后继续/跳过时沿用持久化的编辑器脚本，避免 reword/squash 自定义消息在 continue 时丢失。 */
+async function rebaseStateEnv(gitDir: string): Promise<Record<string, string>> {
+  const dir = path.join(gitDir, REBASE_STATE_DIR);
+  const statePath = path.join(dir, 'state.json');
+  if (!fileExistsSync(statePath)) return { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+  const nodeBin = process.execPath.replace(/\\/g, '/');
+  const toPosix = (p: string) => p.replace(/\\/g, '/');
+  const editorCmd = (script: string) => `"${nodeBin}" "${toPosix(script)}"`;
+  return {
+    GIT_EDITOR: editorCmd(path.join(dir, 'message-editor.mjs')),
+    GIT_SEQUENCE_EDITOR: editorCmd(path.join(dir, 'sequence-editor.mjs')),
+    GIT_ATLAS_REBASE_STATE: toPosix(statePath),
+  };
+}
+
 export async function controlOperation(repo: string, action: OperationAction): Promise<OpResult> {
   const gitDir = await getGitDir(repo);
   const op: OperationState | null = await detectOperation(gitDir);
   if (!op) throw badRequest('当前没有进行中的 Git 操作');
   const env = { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' };
+  const rebaseEnv = op.type === 'rebase' ? await rebaseStateEnv(gitDir) : env;
 
   if (action === 'abort') {
-    if (op.type === 'rebase') return runOp(repo, ['rebase', '--abort']);
+    if (op.type === 'rebase') {
+      const result = await runOp(repo, ['rebase', '--abort']);
+      await cleanupRebaseState(repo);
+      return result;
+    }
     if (op.type === 'merge') return runOp(repo, ['merge', '--abort']);
     if (op.type === 'cherry-pick') return runOp(repo, ['cherry-pick', '--abort']);
     if (op.type === 'revert') return runOp(repo, ['revert', '--abort']);
     if (op.type === 'am') return runOp(repo, ['am', '--abort']);
   }
   if (action === 'skip') {
-    if (op.type === 'rebase') return runOp(repo, ['rebase', '--skip'], { conflict: true, env });
+    if (op.type === 'rebase') {
+      const result = await runOp(repo, ['rebase', '--skip'], { conflict: true, env: rebaseEnv });
+      if (!result.conflicted) await cleanupRebaseState(repo);
+      return result;
+    }
     if (op.type === 'cherry-pick') return runOp(repo, ['cherry-pick', '--skip'], { conflict: true, env });
     if (op.type === 'revert') return runOp(repo, ['revert', '--skip'], { conflict: true, env });
     throw badRequest(`${op.label} 不支持跳过（skip）`);
   }
   // continue
-  if (op.type === 'rebase') return runOp(repo, ['rebase', '--continue'], { conflict: true, env });
+  if (op.type === 'rebase') {
+    const result = await runOp(repo, ['rebase', '--continue'], { conflict: true, env: rebaseEnv });
+    if (!result.conflicted) await cleanupRebaseState(repo);
+    return result;
+  }
   // --cleanup=strip：解决冲突后 MERGE_MSG 里残留的 “# Conflicts:” 注释行必须清掉。
   if (op.type === 'merge') return runOp(repo, ['commit', '--no-edit', '--cleanup=strip'], { conflict: true });
   if (op.type === 'cherry-pick') return runOp(repo, ['cherry-pick', '--continue'], { conflict: true, env });
@@ -501,14 +543,18 @@ export async function listConflicts(repo: string): Promise<{ files: ConflictFile
 }
 
 async function readStage(repo: string, stage: 1 | 2 | 3, relPath: string): Promise<{ exists: boolean; text: string | null; binary: boolean }> {
-  const r = await runGit(repo, ['show', `:${stage}:${relPath}`], { silent: true });
+  const r = await runGit(repo, ['show', `:${stage}:${relPath}`], { silent: true, rawStdout: true });
   if (r.code !== 0) return { exists: false, text: null, binary: false };
-  const binary = isBinaryText(r.stdout);
-  return { exists: true, text: binary ? null : r.stdout, binary };
+  const decoded = decodeConflictBuffer(r.stdoutBuffer ?? Buffer.from(r.stdout, 'utf8'));
+  return { exists: true, text: decoded.text, binary: decoded.binary };
 }
 
 export async function conflictFile(repo: string, pathInput: unknown): Promise<ConflictFileContent> {
   const rel = toPosixRelPath(pathInput, 'path');
+  // 只允许读取当前真正处于 unmerged 状态的文件，避免变成任意工作树文件读取接口。
+  const conflicts = await unmergedFiles(repo);
+  if (!conflicts.includes(rel)) throw new HttpError(404, `文件当前没有冲突：${rel}`, { code: 'NOT_CONFLICTED' });
+  await assertRepoPath(repo, rel);
   const [base, ours, theirs] = await Promise.all([
     readStage(repo, 1, rel),
     readStage(repo, 2, rel),
@@ -517,8 +563,9 @@ export async function conflictFile(repo: string, pathInput: unknown): Promise<Co
   let worktree: string | null = null;
   let worktreeBinary = false;
   try {
-    const raw = await fsp.readFile(absRepoPath(repo, rel), 'utf8');
-    if (isBinaryText(raw)) worktreeBinary = true; else worktree = raw;
+    const buf = await fsp.readFile(absRepoPath(repo, rel));
+    const decoded = decodeConflictBuffer(buf);
+    if (decoded.binary) worktreeBinary = true; else worktree = decoded.text;
   } catch { /* 文件不存在 */ }
   const binary = base.binary || ours.binary || theirs.binary || worktreeBinary;
   return {
@@ -535,13 +582,19 @@ export async function conflictFile(repo: string, pathInput: unknown): Promise<Co
 }
 
 async function writeRepoFile(repo: string, relPosix: string, content: string): Promise<void> {
+  await assertRepoPath(repo, relPosix);
   const abs = absRepoPath(repo, relPosix);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
+  // 再次确认目标不是指向仓库外的符号链接（mkdir 后父目录已存在）。
+  await assertRepoPath(repo, relPosix);
   await fsp.writeFile(abs, content, 'utf8');
 }
 
 export async function resolveConflict(repo: string, input: { path?: unknown; strategy?: unknown; content?: unknown }): Promise<OpResult> {
   const rel = toPosixRelPath(input.path, 'path');
+  const conflicts = await unmergedFiles(repo);
+  if (!conflicts.includes(rel)) throw badRequest(`文件当前没有冲突：${rel}`);
+  await assertRepoPath(repo, rel);
   const strategy = String(input.strategy ?? '');
   if (!['ours', 'theirs', 'both', 'content'].includes(strategy)) {
     throw badRequest('strategy 必须是 ours / theirs / both / content');
@@ -555,7 +608,23 @@ export async function resolveConflict(repo: string, input: { path?: unknown; str
     const cf = await conflictFile(repo, rel);
     if (cf.binary) throw badRequest('二进制冲突不支持 both 策略');
     if (cf.ours === null && cf.theirs === null) throw badRequest('无法读取冲突双方的文本内容');
-    const merged = cf.ours === null ? cf.theirs! : cf.theirs === null ? cf.ours : cf.ours + '\n' + cf.theirs;
+    let merged: string;
+    if (cf.ours === null) merged = cf.theirs!;
+    else if (cf.theirs === null) merged = cf.ours;
+    else {
+      // 保留两边改动，但不重复共同的前缀/后缀行（朴素 ours + '\n' + theirs 会整段重复）。
+      const a = cf.ours.replace(/\n$/, '').split('\n');
+      const b = cf.theirs.replace(/\n$/, '').split('\n');
+      let prefix = 0;
+      while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+      let suffix = 0;
+      while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix += 1;
+      const midA = a.slice(prefix, a.length - suffix).join('\n');
+      const midB = b.slice(prefix, b.length - suffix).join('\n');
+      const parts = [a.slice(0, prefix).join('\n'), midA, midB, a.slice(a.length - suffix).join('\n')].filter((p) => p !== '');
+      // 两个改动块之间保留空行分隔，避免拼接后两行黏在一起难以辨认。
+      merged = parts.join('\n\n') + (mergedEndsWithNewline(cf.ours, cf.theirs) ? '\n' : '');
+    }
     await writeRepoFile(repo, rel, merged);
     const r = await runOp(repo, ['add', '--', rel]);
     return { ok: true, conflicted: false, output: r.output };
@@ -568,7 +637,14 @@ export async function resolveConflict(repo: string, input: { path?: unknown; str
 
 export async function markResolved(repo: string, input: { path?: unknown }): Promise<OpResult> {
   const rel = toPosixRelPath(input.path, 'path');
+  const conflicts = await unmergedFiles(repo);
+  if (!conflicts.includes(rel)) throw badRequest(`文件当前没有冲突：${rel}`);
+  await assertRepoPath(repo, rel);
   return runOp(repo, ['add', '--', rel]);
+}
+
+function mergedEndsWithNewline(ours: string, theirs: string): boolean {
+  return ours.endsWith('\n') || theirs.endsWith('\n');
 }
 
 // ---------- advanced: interactive rebase ----------
@@ -628,19 +704,37 @@ const SEQUENCE_EDITOR_SOURCE = [
 
 const MESSAGE_EDITOR_SOURCE = [
   "import fs from 'node:fs';",
-  "import path from 'node:path';",
   "const statePath = process.env.GIT_ATLAS_REBASE_STATE;",
   "if (!statePath) process.exit(1);",
   "const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));",
-  "const counterPath = path.join(path.dirname(statePath), 'editor-counter');",
-  "let n = 0;",
-  "try { n = Number(fs.readFileSync(counterPath, 'utf8').trim()) || 0; } catch { n = 0; }",
   "const events = Array.isArray(state.events) ? state.events : [];",
-  "const ev = events[n] || events[events.length - 1];",
-  "fs.writeFileSync(counterPath, String(n + 1), 'utf8');",
-  "if (ev && typeof ev.message === 'string') {",
+  "const file = process.argv[2];",
+  "let cur = '';",
+  "try { cur = fs.readFileSync(file, 'utf8'); } catch {}",
+  "const norm = (s) => s.replace(/\\r\\n/g, '\\n').trim();",
+  "const stripComments = (s) => s.replace(/\\r\\n/g, '\\n').split('\\n').filter((line) => !line.startsWith('#')).join('\\n').trim();",
+  "const curN = stripComments(cur);",
+  "const curLines = curN.split('\\n');",
+  "function matches(ev) {",
+  "  const orig = stripComments(ev.orig || '');",
+  "  if (!orig) return true;",
+  "  if (curN === orig) return true;",
+  "  // squash: git's editor buffer contains the combined messages; require every original line.",
+  "  return orig.split('\\n').every((line) => curLines.includes(line));",
+  "}",
+  "let idx = -1;",
+  "for (let i = 0; i < events.length; i++) {",
+  "  if (events[i].used) continue;",
+  "  if (matches(events[i])) { idx = i; break; }",
+  "}",
+  "// No unconsumed event matches this message (e.g. rebase --continue for a plain pick): keep git's message.",
+  "if (idx < 0) process.exit(0);",
+  "const ev = events[idx];",
+  "events[idx].used = true;",
+  "try { fs.writeFileSync(statePath, JSON.stringify(state), 'utf8'); } catch {}",
+  "if (typeof ev.message === 'string') {",
   "  const msg = ev.message.replace(/\\r\\n/g, '\\n').replace(/\\n*$/, '\\n');",
-  "  fs.writeFileSync(process.argv[2], msg, 'utf8');",
+  "  fs.writeFileSync(file, msg, 'utf8');",
   "}",
   '',
 ].join('\n');
@@ -675,7 +769,7 @@ export async function rebaseInteractive(repo: string, input: { base?: unknown; s
   }
 
   const todoLines: string[] = [];
-  const events: Array<{ message: string }> = [];
+  const events: Array<{ orig: string; message: string; used?: boolean }> = [];
   let currentMsg: string | null = null;
   for (const st of resolved) {
     const subjectOneLine = (st.commit.subject || '').replace(/[\r\n]+/g, ' ').trim();
@@ -686,19 +780,24 @@ export async function rebaseInteractive(repo: string, input: { base?: unknown; s
     } else if (st.action === 'reword') {
       const msg = st.message !== undefined ? st.message : origMsg;
       currentMsg = msg;
-      events.push({ message: msg });
+      events.push({ orig: origMsg, message: msg });
     } else if (st.action === 'squash') {
       let msg: string;
       if (st.message !== undefined) msg = st.message;
       else if (currentMsg !== null) msg = currentMsg.replace(/\n*$/, '') + '\n\n' + origMsg;
       else msg = origMsg;
       currentMsg = msg;
-      events.push({ message: msg });
+      events.push({ orig: origMsg, message: msg });
     }
     // fixup: git 不打开编辑器，沿用当前提交消息
   }
 
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'git-atlas-rebase-'));
+  // 计划持久化在 .git/git-atlas-rebase：冲突后 continue/skip 仍能读取自定义 reword/squash 消息与计数器，
+  // 直到 rebase 完成或 abort 时才清理（见 controlOperation / cleanupRebaseState）。
+  const gitDir = await getGitDir(repo);
+  const tmpDir = path.join(gitDir, REBASE_STATE_DIR);
+  await fsp.rm(tmpDir, { recursive: true, force: true });
+  await fsp.mkdir(tmpDir, { recursive: true });
   try {
     const seqScript = path.join(tmpDir, 'sequence-editor.mjs');
     const msgScript = path.join(tmpDir, 'message-editor.mjs');
@@ -715,9 +814,13 @@ export async function rebaseInteractive(repo: string, input: { base?: unknown; s
       GIT_EDITOR: editorCmd(msgScript),
       GIT_ATLAS_REBASE_STATE: toPosix(statePath),
     };
-    return await runOp(repo, ['rebase', '-i', base], { conflict: true, env, timeoutMs: 120_000 });
-  } finally {
-    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => { /* ignore */ });
+    const result = await runOp(repo, ['rebase', '-i', base], { conflict: true, env, timeoutMs: 120_000 });
+    if (!result.conflicted) await cleanupRebaseState(repo);
+    return result;
+  } catch (err) {
+    // 真正失败（非冲突）时不留半截计划；冲突由 runOp 返回 conflicted=true，不会走到这里。
+    await cleanupRebaseState(repo);
+    throw err;
   }
 }
 
@@ -1007,8 +1110,9 @@ export async function resetBisect(repo: string): Promise<OpResult> {
 
 // ---------- advanced: clean ----------
 
-export async function cleanPreview(repo: string): Promise<CleanPreview> {
-  const out = await git(repo, ['clean', '-nd']);
+export async function cleanPreview(repo: string, includeIgnored = false): Promise<CleanPreview> {
+  // 预览与执行使用同一组 flags：includeIgnored 时预览也必须列出被忽略的文件（-x）。
+  const out = await git(repo, includeIgnored ? ['clean', '-ndx'] : ['clean', '-nd']);
   const files: string[] = [];
   const dirs: string[] = [];
   for (const line of out.split(/\r?\n/)) {
@@ -1025,11 +1129,21 @@ export async function cleanPreview(repo: string): Promise<CleanPreview> {
 
 export async function cleanUntracked(repo: string, input: { includeIgnored?: unknown; paths?: unknown }): Promise<OpResult> {
   const args = ['clean', '-fd'];
-  if (input.includeIgnored) args.push('-x');
+  const includeIgnored = input.includeIgnored === true || input.includeIgnored === 'true' || input.includeIgnored === '1' || input.includeIgnored === 1;
+  if (includeIgnored) args.push('-x');
   if (input.paths !== undefined && input.paths !== null) {
     if (!Array.isArray(input.paths)) throw badRequest('paths 必须是数组');
     const paths = input.paths.map((p) => toPosixRelPath(p, 'path'));
-    if (paths.length > 0) args.push('--', ...paths);
+    if (paths.length > 0) {
+      // 只允许清理预览里确实会删除的路径，避免执行范围与用户确认的预览不一致。
+      const preview = await cleanPreview(repo, includeIgnored);
+      const removable = [...preview.files, ...preview.dirs];
+      for (const p of paths) {
+        const covered = removable.some((item) => p === item || p.startsWith(item + '/'));
+        if (!covered) throw badRequest(`路径不在可清理的预览列表中：${p}`);
+      }
+      args.push('--', ...paths);
+    }
   }
   return runOp(repo, args);
 }

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { badRequest, badRequestWithCode } from '../errors.ts';
 import { isDir, normKey, normPath, resolveRepoPaths, samePath } from './repo-paths.ts';
-import { RepoRegistry } from './repo-registry.ts';
+import { MAX_DISCOVERED, RepoRegistry } from './repo-registry.ts';
 import type { StoredDiscovered, StoredLastScan } from './repo-registry.ts';
 import { MAX_SCAN_ROOTS, validateScanRoot } from './scanner.ts';
 import type { RawScanResult } from './scanner.ts';
@@ -54,6 +54,9 @@ interface Acc {
   mtimeMs?: number;
 }
 
+const nameCollator = new Intl.Collator('zh-CN');
+const pathCollator = new Intl.Collator();
+
 function compareEntries(a: CatalogEntry, b: CatalogEntry): number {
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
   if (a.pinned && b.pinned) {
@@ -61,26 +64,42 @@ function compareEntries(a: CatalogEntry, b: CatalogEntry): number {
     if (pa !== pb) return pb - pa;
     const la = a.lastOpened ?? -1; const lb = b.lastOpened ?? -1;
     if (la !== lb) return lb - la;
-    const c = a.name.localeCompare(b.name, 'zh-CN');
+    const c = nameCollator.compare(a.name, b.name);
     if (c !== 0) return c;
-    return a.path.localeCompare(b.path);
+    return pathCollator.compare(a.path, b.path);
   }
   const ar = a.lastOpened !== null; const br = b.lastOpened !== null;
   if (ar !== br) return ar ? -1 : 1;
   if (ar && br) {
     if (a.lastOpened !== b.lastOpened) return (b.lastOpened as number) - (a.lastOpened as number);
-    const c = a.name.localeCompare(b.name, 'zh-CN');
+    const c = nameCollator.compare(a.name, b.name);
     if (c !== 0) return c;
-    return a.path.localeCompare(b.path);
+    return pathCollator.compare(a.path, b.path);
   }
-  const c = a.name.localeCompare(b.name, 'zh-CN');
+  const c = nameCollator.compare(a.name, b.name);
   if (c !== 0) return c;
-  return a.path.localeCompare(b.path);
+  return pathCollator.compare(a.path, b.path);
 }
 
 export interface RepoCatalogOptions {
   now?: () => number;
   statTtlMs?: number;
+}
+
+interface MergeScanCache {
+  signature: string;
+  baseKnown: Set<string>;
+  known: Set<string>;
+  records: StoredDiscovered[];
+}
+
+function sameDiscoveredRecords(a: StoredDiscovered[], b: StoredDiscovered[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]; const y = b[i];
+    if (x.path !== y.path || x.name !== y.name || x.kind !== y.kind || x.mtimeMs !== y.mtimeMs || x.scanRoot !== y.scanRoot) return false;
+  }
+  return true;
 }
 
 /**
@@ -91,6 +110,7 @@ export class RepoCatalog {
   private readonly now: () => number;
   private readonly statTtlMs: number;
   private readonly statCache = new Map<string, { at: number; kind: CatalogEntry['kind'] }>();
+  private mergeCache: MergeScanCache | null = null;
 
   constructor(registry: RepoRegistry, opts: RepoCatalogOptions = {}) {
     this.registry = registry;
@@ -302,13 +322,36 @@ export class RepoCatalog {
   /** 仅由 RepoDiscoveryService 调用；返回 added（新增进目录的路径数）。replaceAll 用于全盘扫描：成功时整体替换 discovered。 */
   mergeScan(result: RawScanResult, scannedRoots: string[], opts: { replaceAll?: boolean } = {}): number {
     const now = this.now();
+    const signature = this.registrySignature();
+    const cached = this.mergeCache && this.mergeCache.signature === signature ? this.mergeCache : null;
+    // 一次性构造已知集合（recents ∪ pins ∪ discovered），避免逐条记录读盘/线性扫描导致的 O(N^2)。
+    let baseKnown: Set<string>;
+    let known: Set<string>;
+    let existing: StoredDiscovered[];
+    if (cached) {
+      baseKnown = cached.baseKnown;
+      known = cached.known;
+      existing = cached.records;
+    } else {
+      const recents = this.registry.listRecent();
+      const pins = this.registry.listPinned();
+      existing = this.registry.listDiscovered();
+      baseKnown = new Set<string>();
+      for (const r of recents) baseKnown.add(normKey(r.path));
+      for (const p of pins) baseKnown.add(normKey(p.path));
+      known = new Set(baseKnown);
+      for (const d of existing) known.add(normKey(d.path));
+    }
     const records: StoredDiscovered[] = [];
     const seen = new Set<string>();
+    let added = 0;
     for (const r of result.repos as ScannedRepo[]) {
       const p = normPath(r.path);
       const key = normKey(p);
       if (seen.has(key)) continue;
       seen.add(key);
+      // 记录前统计：已存在（recent/pin/discovered）则不算新增。
+      if (!known.has(key)) added++;
       records.push({
         path: p,
         name: r.name || path.basename(p),
@@ -318,17 +361,40 @@ export class RepoCatalog {
         scanRoot: normPath(r.root || path.dirname(p)),
       });
     }
-    let added = 0;
-    for (const rec of records) {
-      // 记录前统计：已存在（recent/pin/discovered）则不算新增。
-      if (!this.registry.isKnown(rec.path)) added++;
+    const fullReplace = result.complete && !result.truncated && opts.replaceAll === true;
+    // 目录内容未变且远未触及 1000 上限时跳过整份重写（只刷新内部 discoveredAt，不影响任何对外字段/顺序）。
+    if (fullReplace && records.length <= MAX_DISCOVERED && sameDiscoveredRecords(records, existing)) {
+      if (!cached) {
+        const nextKnown = new Set(baseKnown);
+        for (const rec of existing) nextKnown.add(normKey(rec.path));
+        this.mergeCache = { signature, baseKnown, known: nextKnown, records: existing };
+      }
+      return added;
     }
     if (result.complete && !result.truncated) {
       if (opts.replaceAll) this.registry.replaceAllDiscovered(records);
       else this.registry.replaceDiscoveredForRoots(scannedRoots, records);
     }
     else this.registry.upsertDiscovered(records);
+    const nextKnown = new Set(baseKnown);
+    for (const rec of records) nextKnown.add(normKey(rec.path));
+    const nextSignature = this.registrySignature();
+    if (nextSignature !== signature) {
+      this.mergeCache = { signature: nextSignature, baseKnown, known: nextKnown, records };
+    } else {
+      this.mergeCache = null;
+    }
     return added;
+  }
+
+  private registrySignature(): string {
+    const stamp = (file: string): string => {
+      try {
+        const st = fs.statSync(file);
+        return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+      } catch { return 'missing'; }
+    };
+    return `${stamp(this.registry.recentFile)}|${stamp(this.registry.catalogFile)}`;
   }
 
   markScan(last: StoredLastScan): void {

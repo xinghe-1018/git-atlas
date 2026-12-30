@@ -8,11 +8,17 @@
 - 可能冲突的操作（merge/rebase/cherry-pick/revert/pull/ops continue/rebase-interactive）遇到冲突时返回 **HTTP 200** 且 `OpResult { ok: true, conflicted: true, output }`；真正失败才抛错（HTTP 422，`error` 为 git stderr 首行）。
 - 所有 git 调用都通过 `runGit` 记入 journal（`/api/journal`）。
 - 禁止 shell 拼接：参数一律数组传入；外部输入不得以 `-` 开头作为 ref（服务端校验，`--` 分隔路径）。
+- 写操作（worktree 变更、ops、save 等 POST 路由）在同一仓库内通过仓库级写锁串行执行；并发写返回 409 `REPO_BUSY`。
+- 文件路径参数拒绝绝对路径、`..` 逃逸、`.git` 元数据路径、NUL / 换行与以 `-` 开头的相对路径，并解析符号链接 / junction 确认落在仓库内。
+- 跨站防护：非 loopback `Host` 的请求被拒绝；带跨站 `Origin` / `Sec-Fetch-Site` 的写请求返回 403；要求 `Content-Type: application/json`（写接口拒绝 `text/plain` 等简单请求）。
 
 ## 系统
 - `GET /api/health` → `{ ok: true, name: "git-atlas", version: string, hasWeb: boolean }`
 - `GET /api/journal?limit=200&repo=?` → `{ entries: JournalEntry[] }`（最新在前；可按 repo 过滤）
 - `DELETE /api/journal` → `{ ok: true }`
+- `GET /api/events?repo=` → SSE 流（`text/event-stream`）：`event: change` 带 `{ at }`，工作区或 `.git` 状态变化时推送（约 180ms 防抖、250ms 最小间隔）；`initial: connected` 与 20 秒一次的 `: ping` 保活。前端用它替代纯轮询，同时保留 12 秒轮询作为回退。
+- `GET /api/cache/stats` → `{ entries, bytes, maxBytes, hits, misses, evictions, hitRate }`（只读缓存状态；`no-store`；`GIT_ATLAS_CACHE_BYTES` 可覆盖默认 64MB）。
+- 只读查询（log、提交详情、diff、blame、file history）使用带仓库状态签名的内存缓存，同一 key 的并发请求 single-flight，失败不缓存；提交详情 / 文件 diff 按不可变 SHA 缓存，不随工作区变化失效。
 
 ## 仓库管理
 - `GET /api/repos` → `ReposResponse { recent: RecentRepo[], pinned: PinnedRepo[] }`
@@ -37,7 +43,7 @@
 - `POST /api/github/logout` → `GithubStatus`（删除本机保存的令牌；之后网络操作不再注入 GitHub 认证）
 - `GET /api/github/repos?query=&page=` → `GithubReposResult { repos: GithubRepo[], page, hasMore, total? }`（未登录 401 `GITHUB_LOGIN_REQUIRED`；无 `query` 列 `/user/repos`（按更新时间倒序，每页 100）；有 `query` 走 `/search/repositories` 并限定 `user:<login>`，每页 50）
 - `POST /api/github/import { fullName, path?, branch? }` → `{ repo: RepoInfo, status: WorktreeStatus }`（`fullName` 必须为 `owner/repo`；默认克隆到 `~/GitAtlas/<repo>`，重名自动加 `-2` 等序号；`path` 已存在且非空 → 400；克隆失败清理本次新建的空目录，返回 422 `GITHUB_IMPORT_FAILED`，错误中不含令牌；成功后记入最近并返回打开结果）
-- `GET /api/github/insights?repo=&fresh=1` → `RepoInsights`（需要 `repo`；本地 Git 统计：提交数、分支、标签、贡献者、文件数与总字节、近期提交、近 52 周提交与增删、按扩展名的语言构成；若 `origin` 等远端指向 GitHub，再并行抓取 `/repos/{full}`、languages、contributors、stats/commit_activity、stats/code_frequency、releases、issues/pulls 计数，合并为 `github` 字段。`githubError` 表示整体失败原因，`warnings` 列出部分失败的数据源；没有 GitHub 远端或未登录时不报错、只返回本地数据。GitHub 统计接口首次 202 空体会退避重试最多 3 次。服务端缓存 60 秒，`fresh=1|true` 绕过缓存）
+- `GET /api/github/insights?repo=&fresh=1` → `RepoInsights`（需要 `repo`；本地 Git 统计：提交数、分支、标签、贡献者、文件数与总字节、近期提交、近 52 周提交与增删、按扩展名的语言构成；若 `origin` 等远端指向 GitHub，再并行抓取 `/repos/{full}`、languages、contributors、stats/commit_activity、stats/code_frequency、releases、issues/pulls 计数，合并为 `github` 字段。`githubError` 表示整体失败原因，`warnings` 列出部分失败的数据源；没有 GitHub 远端或未登录时不报错、只返回本地数据。GitHub 统计接口首次 202 空体会退避重试最多 3 次。服务端缓存 60 秒（`GIT_ATLAS_INSIGHTS_TTL_MS` 可调），同一仓库并发请求 single-flight；`fresh=1|true` 绕过缓存；刷新失败时若已有缓存则返回上次数据并标记 `cached: true, stale: true` 及 warning。响应带 ETag（`Cache-Control: private, no-cache`），支持 `If-None-Match` 返回 304）
 - 认证注入：登录后所有网络类 Git 操作（clone / fetch / pull / push / 标签 / 子模块）通过 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0` 注入 `http.https://github.com/.extraheader`，只对 `https://github.com/` 生效，不写入仓库 `.git/config`、远程 URL 或操作日志；`GIT_TERMINAL_PROMPT=0` 禁止交互提示。
 - 代理：网络类 git 子进程优先继承已有的 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（含小写，此时不覆盖）；否则在 Windows 上读取当前用户的系统代理（`HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，缓存 30 秒），规范化为 `http://host:port` 注入 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 与 `NO_PROXY`。非 Windows 或未启用系统代理时不注入。
 - **仅用于本地联调**（测试通过后门，不是面向用户的配置）：`GIT_ATLAS_GITHUB_API` 覆盖 API 基地址（默认 `https://api.github.com`），`GIT_ATLAS_GITHUB_CLONE_BASE` 覆盖克隆 URL 前缀（默认 `https://github.com`，克隆地址为 `<base>/<owner>/<repo>.git`）。

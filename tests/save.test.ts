@@ -861,6 +861,30 @@ test('undo-save: reset failure returns 422 GIT_FAILED and keeps marker; retry su
   assert.equal(new SaveMarkerStore(STATE_HOME).get(repo), null);
 });
 
+test('undo-save: different branch returns 409 BRANCH_CHANGED and keeps HEAD/marker', async () => {
+  const repo = initRepo('undo-branch');
+  const base = commitFile(repo, 'a.txt', 'base\n', 'base');
+  writeRepoFile(repo, 'a.txt', 'saved on main\n');
+  const saved = await post('/api/worktree/save', { repo, message: 'main save' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const sha = saved.body.commit.sha;
+  assert.equal(saved.body.commit.branch, 'main');
+  gitSync(repo, ['switch', '-c', 'other']);
+  const res = await post('/api/worktree/undo-save', { repo, sha });
+  assert.equal(res.status, 409, JSON.stringify(res.body));
+  assert.equal(res.body.code, 'BRANCH_CHANGED');
+  assert.equal(gitSync(repo, ['rev-parse', 'HEAD']).trim(), sha);
+  assert.equal(gitSync(repo, ['symbolic-ref', '--short', 'HEAD']).trim(), 'other');
+  assert.equal(new SaveMarkerStore(STATE_HOME).get(repo)?.sha, sha);
+  // 切回原分支后仍可撤销，历史与工作区恢复
+  gitSync(repo, ['switch', 'main']);
+  const ok = await post('/api/worktree/undo-save', { repo, sha });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.head, base);
+  assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'saved on main\n');
+  assert.equal(new SaveMarkerStore(STATE_HOME).get(repo), null);
+});
+
 // ---------- locking / concurrency ----------
 
 test('withRepoLock: per-repo isolation, FIFO queue and REPO_BUSY timeout', async () => {

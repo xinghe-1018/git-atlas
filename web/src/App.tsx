@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitBranch, GitCommitHorizontal, GitMerge, Cloud, Tags, Archive, Wrench, ScrollText, RefreshCw,
   Sun, Moon, FolderGit2, ChevronDown, PenLine, AlertTriangle, FlaskConical, FolderOpen, Menu as MenuIcon,
@@ -14,19 +14,21 @@ import { QuickSwitcher } from './components/QuickSwitcher';
 import { relTime } from './lib/format';
 import { withViewTransition } from './lib/motion';
 import type { ViewKey } from './view-types';
-import WorkingView from './views/WorkingView';
-import HistoryView from './views/HistoryView';
-import BranchesView from './views/BranchesView';
-import RemotesView from './views/RemotesView';
-import TagsView from './views/TagsView';
-import StashView from './views/StashView';
-import ConflictsView from './views/ConflictsView';
-import ToolsView from './views/ToolsView';
-import JournalView from './views/JournalView';
-import { InsightsView } from './views/InsightsView';
 import Welcome from './views/Welcome';
 import { SimpleWelcome } from './views/simple/SimpleWelcome';
 import { SimpleApp } from './views/simple/SimpleApp';
+
+// 专业模式的重视图按需加载，减小首屏（默认极简模式）包体。
+const WorkingView = lazy(() => import('./views/WorkingView'));
+const HistoryView = lazy(() => import('./views/HistoryView'));
+const BranchesView = lazy(() => import('./views/BranchesView'));
+const RemotesView = lazy(() => import('./views/RemotesView'));
+const TagsView = lazy(() => import('./views/TagsView'));
+const StashView = lazy(() => import('./views/StashView'));
+const ConflictsView = lazy(() => import('./views/ConflictsView'));
+const ToolsView = lazy(() => import('./views/ToolsView'));
+const JournalView = lazy(() => import('./views/JournalView'));
+const InsightsView = lazy(() => import('./views/InsightsView').then((m) => ({ default: m.InsightsView })));
 
 const VIEW_META: Record<ViewKey, { title: string }> = {
   working: { title: '工作台' },
@@ -238,7 +240,20 @@ function Shell() {
     const id = window.setInterval(tick, 12000);
     window.addEventListener('focus', tick);
     document.addEventListener('visibilitychange', tick);
-    return () => { window.clearInterval(id); window.removeEventListener('focus', tick); document.removeEventListener('visibilitychange', tick); };
+    // SSE 仓库事件：文件/引用变化（含外部 git 操作）推送后立即拉快照；连接断开时自动重连，12s 轮询兜底。
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`/api/events?repo=${encodeURIComponent(repo)}`);
+      es.addEventListener('change', () => {
+        if (document.visibilityState === 'visible') void loadSnapshot(repo, false, true, true);
+      });
+    } catch { es = null; }
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
+      es?.close();
+    };
   }, [repo, loadSnapshot]);
 
   const refresh = useCallback(() => {
@@ -583,16 +598,18 @@ function Shell() {
             </div>
 
             <div ref={contentRef} className={'content' + (FILL_VIEWS.includes(view) ? ' content--fill' : '')}>
-              {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'insights' && <InsightsView key={repo} repo={repo} revision={revision} />}
-              {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'tags' && <TagsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'stash' && <StashView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'conflicts' && <ConflictsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'tools' && <ToolsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-              {view === 'journal' && <JournalView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              <Suspense fallback={<div className="center-load"><Spinner /> 加载中…</div>}>
+                {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'insights' && <InsightsView key={repo} repo={repo} revision={revision} />}
+                {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'tags' && <TagsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'stash' && <StashView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'conflicts' && <ConflictsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'tools' && <ToolsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'journal' && <JournalView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+              </Suspense>
             </div>
           </>
         )}

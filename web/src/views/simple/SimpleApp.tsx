@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import {
   Activity, AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
@@ -14,8 +14,10 @@ import { SimpleTimeline } from './SimpleTimeline';
 import { SimpleConflictPanel } from './SimpleConflictPanel';
 import { SimpleBranchPanel } from './SimpleBranchPanel';
 import { SimpleConnectModal } from './SimpleConnectModal';
-import { InsightsView } from '../InsightsView';
 import { operationWord, plainError, type PlainError, type SimpleViewProps } from './shared';
+import { clearCommitDraft, loadCommitDraft, saveCommitDraft } from '../../lib/drafts';
+
+const InsightsView = lazy(() => import('../InsightsView').then((m) => ({ default: m.InsightsView })));
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
@@ -32,13 +34,28 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
 }) {
   const [branchOpen, setBranchOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraftState] = useState(() => loadCommitDraft(repo, info.branch));
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<PlainError | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(!!initialInsights);
   const refreshTimer = useRef<number | null>(null);
+  const draftScopeRef = useRef(repo + '\0' + (info.branch || ''));
+
+  // 草稿按项目 + 分支隔离：切分支时载入该分支自己的草稿，避免旧分支文案带到新分支。
+  useEffect(() => {
+    const scope = repo + '\0' + (info.branch || '');
+    if (draftScopeRef.current === scope) return;
+    draftScopeRef.current = scope;
+    setDraftState(loadCommitDraft(repo, info.branch));
+  }, [repo, info.branch]);
+
+  const setDraft = (value: string) => {
+    setDraftState(value);
+    if (value) saveCommitDraft(repo, info.branch, value);
+    else clearCommitDraft(repo, info.branch);
+  };
 
   useEffect(() => () => {
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
@@ -301,7 +318,9 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
       <main className="sm-main" id="sm-main">
         <div className="sm-container">
           {insightsOpen ? (
-            <InsightsView repo={repo} revision={revision} onBack={() => setInsightsOpen(false)} />
+            <Suspense fallback={<div className="sm-loading sm-loading--page"><Loader2 size={14} className="sm-spin" /> 正在加载…</div>}>
+              <InsightsView repo={repo} revision={revision} onBack={() => setInsightsOpen(false)} />
+            </Suspense>
           ) : (
           <>
           {notice && (

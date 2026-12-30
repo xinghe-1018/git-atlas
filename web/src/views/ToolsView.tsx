@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitMerge, GitBranch, FolderGit2, Package, Search, Eraser, History, ArrowUp, ArrowDown, Trash2,
   Plus, RefreshCw, Play, AlertTriangle, CheckCircle2, Copy, RotateCcw, SkipForward, FolderPlus,
@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { EmptyState, Spinner } from '../components/ui';
 import { fmtDate, fmtClock, relTime, copyText } from '../lib/format';
+import { clearRebaseDraft, loadRebaseDraft, saveRebaseDraft } from '../lib/drafts';
 
 type ToolTab = 'rebase' | 'worktrees' | 'submodules' | 'bisect' | 'clean' | 'reflog';
 
@@ -35,8 +36,10 @@ export default function ToolsView(props: ViewProps) {
           </button>
         ))}
       </div>
-      <div key={tab} className="panel-enter">
-        {tab === 'rebase' && <RebasePanel {...props} />}
+      <div className="panel-enter">
+        <div style={{ display: tab === 'rebase' ? undefined : 'none' }}>
+          <RebasePanel {...props} />
+        </div>
         {tab === 'worktrees' && <WorktreesPanel {...props} />}
         {tab === 'submodules' && <SubmodulesPanel {...props} />}
         {tab === 'bisect' && <BisectPanel {...props} />}
@@ -63,6 +66,15 @@ function commitDefaultMessage(c: RebasePlanCommit | undefined): string {
   return body ? c.subject + '\n\n' + body : c.subject;
 }
 
+function planModified(steps: RebaseStep[], messages: Record<string, string>, commits: RebasePlanCommit[] | null): boolean {
+  if (Object.keys(messages).length > 0) return true;
+  if (steps.some((s) => s.action !== 'pick')) return true;
+  if (commits && steps.length === commits.length) {
+    return steps.some((s, i) => s.sha !== commits[i].sha);
+  }
+  return false;
+}
+
 function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -75,25 +87,112 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [output, setOutput] = useState<string | null>(null);
+  const planRef = useRef<{ commits: RebasePlanCommit[] | null; steps: RebaseStep[]; messages: Record<string, string> }>({ commits: null, steps: [], messages: {} });
+  planRef.current = { commits, steps, messages };
+  const loadedBaseRef = useRef<string | null>(null);
+  const planReadyRef = useRef(false);
+  const loadingRef = useRef(false);
+  const refreshSeqRef = useRef(0);
+  const revisionRef = useRef<number | null>(null);
 
   const loadPlan = async (b: string) => {
     const v = b.trim();
+    loadingRef.current = true;
+    refreshSeqRef.current += 1;
+    planReadyRef.current = false;
+    loadedBaseRef.current = null;
+    clearRebaseDraft(repo);
     setLoading(true); setError(null); setOutput(null);
+    planRef.current = { commits: null, steps: [], messages: {} };
+    setCommits(null); setSteps([]); setMessages({});
     try {
       const res = await api.rebasePlan(repo, v);
+      loadedBaseRef.current = res.base;
+      planReadyRef.current = true;
+      const nextSteps = res.commits.map((c) => ({ action: 'pick' as const, sha: c.sha }));
+      planRef.current = { commits: res.commits, steps: nextSteps, messages: {} };
       setCommits(res.commits);
-      setSteps(res.commits.map((c) => ({ action: 'pick' as const, sha: c.sha })));
+      setSteps(nextSteps);
       setMessages({});
       setBase(res.base);
     } catch (e) {
+      planRef.current = { commits: null, steps: [], messages: {} };
       setCommits(null);
       setSteps([]);
+      setMessages({});
       setError(errorDetail(e) || errorText(e));
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   };
-  useEffect(() => { void loadPlan(base); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [repo, revision]);
+
+  // 轮询 / revision 刷新只更新提交元数据：有未执行的计划时保留重排、动作与 reword 文案，不重置。
+  const refreshPlan = async (b: string) => {
+    if (loadingRef.current) return;
+    const seq = ++refreshSeqRef.current;
+    try {
+      const res = await api.rebasePlan(repo, b);
+      if (seq !== refreshSeqRef.current) return;
+      // 在 await 之后读取最新计划，避免刷新请求期间用户的编辑被旧快照覆盖。
+      const cur = planRef.current;
+      const modified = planModified(cur.steps, cur.messages, cur.commits);
+      let nextSteps: RebaseStep[];
+      let nextMessages: Record<string, string>;
+      if (modified) {
+        const serverShas = new Set(res.commits.map((c) => c.sha));
+        const kept = cur.steps.filter((s) => serverShas.has(s.sha));
+        const keptShas = new Set(kept.map((s) => s.sha));
+        const added = res.commits.filter((c) => !keptShas.has(c.sha)).map((c) => ({ action: 'pick' as const, sha: c.sha }));
+        nextSteps = [...added, ...kept];
+        nextMessages = {};
+        for (const [sha, msg] of Object.entries(cur.messages)) {
+          if (serverShas.has(sha)) nextMessages[sha] = msg;
+        }
+      } else {
+        nextSteps = res.commits.map((c) => ({ action: 'pick' as const, sha: c.sha }));
+        nextMessages = {};
+      }
+      loadedBaseRef.current = res.base || b;
+      planReadyRef.current = true;
+      planRef.current = { commits: res.commits, steps: nextSteps, messages: nextMessages };
+      setCommits(res.commits);
+      setSteps(nextSteps);
+      setMessages(nextMessages);
+    } catch {
+      // 后台刷新失败时保留当前计划，不打断已有编辑。
+    }
+  };
+
+  useEffect(() => {
+    const draft = loadRebaseDraft(repo);
+    if (draft) {
+      loadedBaseRef.current = draft.base;
+      planReadyRef.current = true;
+      planRef.current = { commits: draft.commits, steps: draft.steps, messages: draft.messages };
+      setBase(draft.base);
+      setCommits(draft.commits);
+      setSteps(draft.steps);
+      setMessages(draft.messages);
+      void refreshPlan(draft.base);
+    } else {
+      void loadPlan('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repo]);
+
+  useEffect(() => {
+    if (revisionRef.current === null) { revisionRef.current = revision; return; }
+    if (revisionRef.current === revision) return;
+    revisionRef.current = revision;
+    if (loadedBaseRef.current !== null) void refreshPlan(loadedBaseRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repo, revision]);
+
+  useEffect(() => {
+    if (!planReadyRef.current || commits === null || loadedBaseRef.current === null) return;
+    saveRebaseDraft(repo, { base: loadedBaseRef.current, commits, steps, messages });
+  }, [repo, commits, steps, messages]);
 
   const bySha = useMemo(() => {
     const m = new Map<string, RebasePlanCommit>();
@@ -114,7 +213,9 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
     setSteps((prev) => prev.map((s, idx) => (idx === i ? { ...s, action } : s)));
   };
   const resetPlan = () => {
-    setSteps((prev) => prev.map((s) => ({ action: 'pick' as const, sha: s.sha })));
+    const nextSteps = (commits || []).map((c) => ({ action: 'pick' as const, sha: c.sha }));
+    planRef.current = { commits, steps: nextSteps, messages: {} };
+    setSteps(nextSteps);
     setMessages({});
     setOutput(null);
   };
@@ -158,6 +259,14 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
       const res = await api.rebaseInteractive(repo, base, payload);
       if (res.conflicted) {
         setOutput(res.output || res.message || null);
+        clearRebaseDraft(repo);
+        planReadyRef.current = false;
+        loadedBaseRef.current = null;
+        refreshSeqRef.current += 1;
+        planRef.current = { commits: null, steps: [], messages: {} };
+        setCommits(null);
+        setSteps([]);
+        setMessages({});
         toast.info('变基过程中遇到冲突', '请前往「冲突解决」解决冲突后继续（或中止）变基。');
         refresh();
         navigate('conflicts');
@@ -176,7 +285,7 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
     }
   };
 
-  const dirty = steps.some((s) => s.action !== 'pick');
+  const dirty = planModified(steps, messages, commits);
 
   return (
     <div className="view-stack">

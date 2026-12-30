@@ -11,6 +11,7 @@ interface SavedState {
   subject: string;
   at: string;
   sha?: string;
+  headBefore?: string | null;
   undoAvailable: boolean;
   manualMessage: string;
 }
@@ -37,11 +38,18 @@ export function SimpleComposer({ repo, info, status, refresh, openPro, draft, on
   const [error, setError] = useState<PlainError | null>(null);
   const [saved, setSaved] = useState<SavedState | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const seenSavedHeadRef = useRef<string | null>(null);
   const currentSaved = saved && saved.sha === info.headSha ? saved : null;
 
   // 切换分支、拉取合并或外部提交都会移动 HEAD；上一次保存的提示与撤销只对当时的 HEAD 有效。
+  // 保存后父级 info/status 刷新有延迟：先等 headSha 追上保存的 SHA，见过之后再移动才清掉提示。
   useEffect(() => {
-    if (saved?.sha && info.headSha !== saved.sha) setSaved(null);
+    if (!saved?.sha) { seenSavedHeadRef.current = null; return; }
+    if (info.headSha === saved.sha) { seenSavedHeadRef.current = saved.sha; return; }
+    // 保存后父级快照到达前，headSha 仍是保存前的 headBefore：这是过渡态，不能清掉提示。
+    if (saved.headBefore !== undefined && info.headSha === saved.headBefore && seenSavedHeadRef.current !== saved.sha) return;
+    seenSavedHeadRef.current = null;
+    setSaved(null);
   }, [info.headSha, saved]);
 
   async function save(withPush: boolean) {
@@ -59,6 +67,7 @@ export function SimpleComposer({ repo, info, status, refresh, openPro, draft, on
           subject: commit?.subject || usedMessage,
           at: new Date().toISOString(),
           sha: commit?.sha,
+          headBefore: commit?.headBefore,
           undoAvailable: !!commit?.undo?.available,
           manualMessage: manual,
         });

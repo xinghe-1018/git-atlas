@@ -115,6 +115,8 @@ git-atlas/
 │  ├─ errors.ts            # HttpError 及错误码
 │  ├─ git/                 # Git 能力层，全部通过系统 git CLI 执行
 │  │  ├─ exec.ts           # 子进程封装、超时/编码处理、操作日志记录
+│  │  ├─ paths.ts          # 仓库内相对路径校验（防目录穿越 / junction 逃逸 / .git 写入）
+│  │  ├─ read-cache.ts     # 只读查询缓存：single-flight、字节预算 LRU、命中统计
 │  │  ├─ repo.ts           # 仓库识别、info、init、clone、recent
 │  │  ├─ history.ts        # log、commit 详情、blame、file history 等
 │  │  ├─ worktree.ts       # 工作区状态、diff、暂存/提交/丢弃、clean
@@ -131,7 +133,8 @@ git-atlas/
 │  ├─ routes/ops.ts        # /api/ops /remotes /tags /stash /conflicts /advanced…
 │  ├─ routes/repos.ts      # /api/repos/catalog /pin /unpin /scan…
 │  ├─ routes/github.ts     # /api/github/status /login /logout /repos /import /insights
-│  └─ routes/save.ts       # /api/worktree/save /undo-save
+│  ├─ routes/save.ts       # /api/worktree/save /undo-save
+│  └─ routes/events.ts     # /api/events（SSE：工作区 / .git 变更推送）
 ├─ shared/types.ts         # 前后端共享的请求 / 响应类型契约
 ├─ web/                    # React 19 + Vite 7 前端
 │  ├─ index.html
@@ -156,8 +159,9 @@ git-atlas/
 - **命令透明**：所有变更操作都调用真实 `git` 子进程；不直接改写 `.git` 索引或对象库。每条命令与输出都进入操作日志（内存保留最近 500 条，重启后清空；不落盘）。
 - **危险操作有确认**：丢弃更改、删除分支 / 标签 / 储藏 / 工作树 / 未跟踪文件、硬重置、强制推送、变基、clean 等均弹出确认；`clean` 另有不可恢复警告。
 - **本地优先**：默认只绑定 `127.0.0.1` 且没有账户鉴权，设计为单人本机工具，请勿直接暴露到公网或不可信网络。远程操作使用系统 Git 的凭据配置（SSH agent / credential helper）；另可选登录 GitHub，令牌只落盘在状态目录 `credentials.json`，通过进程环境注入仅对 `https://github.com/` 生效的认证头，不写进仓库配置、远程 URL 或操作日志；`.git-atlas` 为状态目录，请勿提交或共享。代理配置只从环境变量或本机系统代理读取并传给 git 子进程，不落盘。
-- **参数安全**：路径与用户输入均作为独立 argv 传给 `git`，不拼接 shell；仓库路径要求是真实目录并会被规范化。
-- **刷新机制**：前端定时轮询（12 秒）并在窗口获得焦点时刷新；不监听文件系统事件，外部终端改仓库后最迟一个轮询周期可见，也可点右上角手动刷新。
+- **参数安全**：路径与用户输入均作为独立 argv 传给 `git`，不拼接 shell；仓库路径要求是真实目录并会被规范化。工作区路径参数拒绝绝对路径、`..`、`.git` 元数据、NUL / 换行、`-` 开头，并解析符号链接 / junction 确认真实路径仍在仓库内。
+- **本机接口防护**：仅监听回环地址；校验 `Host` 仅允许 loopback，拒绝跨站写请求（`Origin` / `Sec-Fetch-Site`），写接口要求 `Content-Type: application/json`；CSP 禁止页面被外站内嵌、`connect-src` 仅允许自身；写操作在仓库级锁内串行执行。
+- **刷新机制**：服务端通过 `/api/events`（SSE）监听工作区与 `.git` 变化，约 180ms 防抖后通知前端刷新；同时保留 12 秒轮询与窗口聚焦刷新作为回退。外部终端改仓库后几乎立即可见，也可手动刷新。
 
 ## 测试
 
@@ -168,11 +172,13 @@ pnpm test
 使用 Node 内置测试运行器（`node --import tsx --test tests/*.test.ts`），会在临时目录创建一次性仓库并跑真实 Git 命令：
 
 - `tests/core.test.ts`：仓库识别 / init / clone、日志与提交详情、工作区状态与 diff、hunk 暂存、提交、search、branches 等核心路径。
-- `tests/ops.test.ts`：分支合并 / 变基 / 删除 / 重命名、标签、储藏、冲突解决与 continue / abort、交互式变基、worktree、bisect、远程（本地裸仓库作远端）、clean、reflog、子模块列表、HTTP 路由校验。
+- `tests/ops.test.ts`：分支合并 / 变基 / 删除 / 重命名、标签、储藏、冲突解决与 continue / abort（含 GBK 文本解码、二进制判定与合并说明清理）、交互式变基（含冲突后保留 reword 消息）、worktree、bisect、远程（本地裸仓库作远端）、clean（含 ignored 预览与执行一致）、reflog、子模块列表、HTTP 路由校验。
+- `tests/security.test.ts`：路径穿越 / junction 逃逸拒绝、缓存 single-flight 与失败不缓存、服务端 loopback Host / 跨站写拒绝 / Content-Type / CSP / API 404 / 缓存统计。
 - `tests/graph.test.ts`：提交图泳道布局（线性历史、合并分配泳道、并行分支不共道）。
 - `tests/scanner.test.ts`：有界目录扫描（深度、排除规则、符号链接/junction 防环、取消、缓存复用、错误汇总）。
 - `tests/repos.test.ts`：仓库目录（最近/固定/发现合并、pin/unpin、forget、扫描位置、缺失路径与裸仓库识别）。
-- `tests/save.test.ts`：原子保存管线（自动/手写说明、无改动、未跟踪文件、保存并推送、部分失败、撤销保存的各种拒绝条件与 HEAD 移动）。
+- `tests/save.test.ts`：原子保存管线（自动/手写说明、无改动、未跟踪文件、保存并推送、部分失败、撤销保存的各种拒绝条件、HEAD 移动与跨分支撤销保护）。
+- `tests/catalog-perf.test.ts`：1000 仓库目录合并 / 视图性能与顺序保持（mergeScan < 20ms、view < 1.5s）。
 - `tests/github.test.ts`：GitHub 登录 / 退出、仓库列表与搜索、导入到指定目录、失败清理、令牌不落盘到仓库配置与响应；用本地 mock API 与裸仓库覆盖全链路。
 - `tests/proxy.test.ts`：Windows 注册表代理输出解析、单地址与分协议代理写法、NO_PROXY 归一化、已有代理环境变量不被覆盖。
 - `tests/insights.test.ts`：GitHub 远端 URL 解析、本机周统计解析、项目数据聚合（KPI / 语言 / 贡献者 / 周活跃 / Issue 与 PR 计数 / 发布 / 缓存）、部分接口失败降级与无远端 / API 失败回退。

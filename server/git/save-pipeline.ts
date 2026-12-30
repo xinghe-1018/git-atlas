@@ -94,7 +94,7 @@ export function saveLockTimeoutMs(): number {
 }
 
 /** 每仓库一把 FIFO 互斥锁；等待超时抛 409 REPO_BUSY，超时节点等前驱释放后立即放行自己的 gate。 */
-export async function withRepoLock<T>(repo: string, fn: () => Promise<T>, timeoutMs: number): Promise<T> {
+export async function withRepoLock<T>(repo: string, fn: () => Promise<T>, timeoutMs: number = saveLockTimeoutMs()): Promise<T> {
   const key = normKey(normPath(repo));
   const prev = lockTails.get(key) ?? Promise.resolve();
   let release!: () => void;
@@ -518,6 +518,10 @@ export class UndoSaveCommand {
     const head = status.repo.headSha;
     if (head !== sha) {
       throw conflict('HEAD 已移动，无法撤销这次保存', 'HEAD_MOVED', { detail: head ?? '' });
+    }
+    // 保存记录必须属于当前分支：切分支后即便 HEAD 恰好相同也不允许撤销（避免把别的分支的提交 reset 掉）。
+    if (marker.branch !== null && marker.branch !== status.repo.branch) {
+      throw conflict('当前分支已切换，不能撤销另一次保存', 'BRANCH_CHANGED', { detail: marker.branch + ' -> ' + status.repo.branch });
     }
     const parentsRes = await runGit(repo, ['rev-list', '--parents', '-n', '1', 'HEAD'], { silent: true });
     if (parentsRes.code !== 0) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Check, CheckCircle2, FileWarning, Play, RefreshCw, RotateCcw, Save, SkipForward, SquarePen, X, Columns3, FileCode2,
 } from 'lucide-react';
@@ -9,6 +9,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { EmptyState, Spinner } from '../components/ui';
 import { fileBase, fileDir } from '../lib/format';
+import { clearConflictDraft, loadConflictDraft, pruneConflictDrafts, saveConflictDraft } from '../lib/drafts';
 
 function opLabel(op: OperationState): string {
   const base = op.type.charAt(0).toUpperCase() + op.type.slice(1);
@@ -28,6 +29,8 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
   const [tab, setTab] = useState<'three' | 'edit'>('three');
   const [editorValue, setEditorValue] = useState('');
   const [editorDirty, setEditorDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const editorPathRef = useRef<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'info' | 'error' | 'ok'; title: string; text?: string } | null>(null);
 
@@ -37,6 +40,7 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
       const res = await api.listConflicts(repo);
       setFiles(res.files);
       setOperation(res.operation);
+      pruneConflictDrafts(repo, res.files.map((f) => f.path));
       setSelectedPath((prev) => {
         if (prev && res.files.some((f) => f.path === prev)) return prev;
         return res.files.length > 0 ? res.files[0].path : null;
@@ -50,17 +54,50 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
   };
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [repo, revision]);
 
+  const setDirty = (value: boolean) => {
+    dirtyRef.current = value;
+    setEditorDirty(value);
+  };
+
   useEffect(() => {
-    if (!selectedPath) { setContent(null); setEditorValue(''); setEditorDirty(false); return; }
+    if (!selectedPath) {
+      editorPathRef.current = null;
+      setContent(null);
+      setEditorValue('');
+      dirtyRef.current = false;
+      setEditorDirty(false);
+      setContentLoading(false);
+      return;
+    }
     let cancelled = false;
-    setContentLoading(true);
-    setContent(null);
+    const pathChanged = editorPathRef.current !== selectedPath;
+    editorPathRef.current = selectedPath;
+    if (pathChanged) {
+      setContentLoading(true);
+      setContent(null);
+      setEditorValue('');
+      dirtyRef.current = false;
+      setEditorDirty(false);
+    }
     api.conflictFile(repo, selectedPath)
       .then((c) => {
         if (cancelled) return;
         setContent(c);
-        setEditorValue(c.worktree ?? '');
-        setEditorDirty(false);
+        const baseText = c.worktree ?? '';
+        // 同一路径的 revision/轮询刷新不覆盖手动编辑；只有未编辑或切换文件时才同步/恢复草稿。
+        if (pathChanged || !dirtyRef.current) {
+          const draft = loadConflictDraft(repo, selectedPath);
+          if (draft !== null && draft !== baseText) {
+            setEditorValue(draft);
+            dirtyRef.current = true;
+            setEditorDirty(true);
+          } else {
+            setEditorValue(baseText);
+            dirtyRef.current = false;
+            setEditorDirty(false);
+            if (draft !== null) clearConflictDraft(repo, selectedPath);
+          }
+        }
       })
       .catch((e) => { if (!cancelled) toast.error('读取冲突文件失败', errorDetail(e) || errorText(e)); })
       .finally(() => { if (!cancelled) setContentLoading(false); });
@@ -76,19 +113,21 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
 
   const resolve = async (strategy: 'ours' | 'theirs' | 'both' | 'content', label: string) => {
     if (!current || busy) return;
+    const targetPath = current.path;
     if (strategy === 'ours' || strategy === 'theirs' || strategy === 'both') {
       const desc = strategy === 'ours'
         ? '将采用当前分支（ours）的版本覆盖工作区文件，并执行 git add 标记为已解决。另一方（theirs）在该文件中的更改会被丢弃。'
         : strategy === 'theirs'
           ? '将采用合入分支（theirs）的版本覆盖工作区文件，并执行 git add 标记为已解决。当前分支在该文件中的更改会被丢弃。'
           : '将保留双方内容：ours 在前、theirs 在后（用换行拼接），并执行 git add 标记为已解决。合并后的文本不会自动去重，请检查结果。';
-      const ok = await confirm({ title: `采用「${label}」解决冲突`, message: desc, confirmLabel: '确认解决', danger: strategy !== 'both' });
+      const dirtyWarning = dirtyRef.current ? '\n\n编辑器里还有未保存的修改，继续将丢弃这些修改。' : '';
+      const ok = await confirm({ title: `采用「${label}」解决冲突`, message: desc + dirtyWarning, confirmLabel: '确认解决', danger: strategy !== 'both' });
       if (!ok) return;
     }
     setBusy(strategy);
     try {
       const res = await api.resolveConflict(repo, {
-        path: current.path,
+        path: targetPath,
         strategy,
         content: strategy === 'content' ? editorValue : undefined,
       });
@@ -97,9 +136,10 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
         toast.error('仍有冲突未解决', res.message || undefined);
       } else {
         setBanner(null);
-        toast.success('已解决冲突：' + current.path, strategy === 'content' ? '已写入自定义内容并暂存' : `采用${label}并已暂存`);
+        toast.success('已解决冲突：' + targetPath, strategy === 'content' ? '已写入自定义内容并暂存' : `采用${label}并已暂存`);
         setTab('three');
-        setEditorDirty(false);
+        clearConflictDraft(repo, targetPath);
+        setDirty(false);
       }
       await reloadAll();
     } catch (e) {
@@ -113,12 +153,14 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
 
   const markResolved = async () => {
     if (!current || busy) return;
+    const targetPath = current.path;
     setBusy('mark');
     try {
-      const res = await api.markResolved(repo, current.path);
-      toast.success('已标记为已解决（git add）：' + current.path, res.message || undefined);
+      const res = await api.markResolved(repo, targetPath);
+      toast.success('已标记为已解决（git add）：' + targetPath, res.message || undefined);
       setBanner(null);
-      setEditorDirty(false);
+      clearConflictDraft(repo, targetPath);
+      setDirty(false);
       await reloadAll();
     } catch (e) {
       toast.error('标记已解决失败', errorDetail(e) || errorText(e));
@@ -313,12 +355,21 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
                     </div>
                     <div style={{ padding: '0 14px 12px' }}>
                       <textarea className="conflict-editor__textarea" spellCheck={false} value={editorValue} aria-label="合并结果编辑器"
-                        onChange={(e) => { setEditorValue(e.target.value); setEditorDirty(true); }} rows={18} placeholder="文件内容…" />
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setEditorValue(value);
+                          const dirty = value !== (content?.worktree ?? '');
+                          setDirty(dirty);
+                          if (selectedPath) {
+                            if (dirty) saveConflictDraft(repo, selectedPath, value);
+                            else clearConflictDraft(repo, selectedPath);
+                          }
+                        }} rows={18} placeholder="文件内容…" />
                       <div className="row" style={{ marginTop: 10, gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <button type="button" className="btn btn--primary btn--sm" disabled={busy !== null} onClick={() => void resolve('content', '自定义内容')} title="写回文件并执行 git add">
                           {busy === 'content' ? <Spinner size={13} /> : <Save size={13} />} 保存为自定义解决
                         </button>
-                        <button type="button" className="btn btn--sm" disabled={busy !== null || !editorDirty} onClick={() => { setEditorValue(content.worktree ?? ''); setEditorDirty(false); }} title="放弃编辑器中的修改，恢复为工作区当前文件内容">
+                        <button type="button" className="btn btn--sm" disabled={busy !== null || !editorDirty} onClick={() => { setEditorValue(content.worktree ?? ''); setDirty(false); if (selectedPath) clearConflictDraft(repo, selectedPath); }} title="放弃编辑器中的修改，恢复为工作区当前文件内容">
                           <RotateCcw size={13} /> 还原编辑
                         </button>
                         {editorDirty && <span className="muted small"><AlertTriangle size={12} /> 有未保存的编辑</span>}

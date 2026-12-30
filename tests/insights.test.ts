@@ -18,9 +18,14 @@ process.env.GIT_COMMITTER_EMAIL = 'atlas@example.com';
 
 const { parseGithubRemote, parseLocalWeeklyLog, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
 const { writeGithubAuth, clearGithubAuth } = await import('../server/git/github-auth.ts');
+const { registerGithubRoutes } = await import('../server/routes/github.ts');
+const { rememberRepo } = await import('../server/git/repo.ts');
 
 let apiServer: import('node:http').Server | null = null;
-const apiState = { failRepo: false, failLanguages: false };
+const apiState = {
+  failRepo: false, failLanguages: false, delayMs: 0,
+  repoCalls: 0, openIssuesCalls: 0, activeApi: 0, maxActiveApi: 0,
+};
 
 after(() => {
   apiServer?.close();
@@ -63,6 +68,16 @@ function makeRepo(remoteUrl: string): string {
 
 async function startMockApi(): Promise<void> {
   const app = express();
+  app.use((_req, res, next) => {
+    apiState.activeApi += 1;
+    apiState.maxActiveApi = Math.max(apiState.maxActiveApi, apiState.activeApi);
+    let released = false;
+    const release = () => { if (!released) { released = true; apiState.activeApi -= 1; } };
+    res.on('finish', release);
+    res.on('close', release);
+    if (apiState.delayMs > 0) setTimeout(next, apiState.delayMs);
+    else next();
+  });
   app.use((req, res, next) => {
     // 与真实 GitHub 一致：公共仓库允许匿名读取；带了无效令牌才拒绝。
     const auth = req.headers.authorization;
@@ -80,6 +95,7 @@ async function startMockApi(): Promise<void> {
     open_issues_count: 7, size: 128, created_at: '2023-01-02T03:04:05Z', updated_at: '2026-01-02T03:04:05Z', pushed_at: '2026-01-03T03:04:05Z',
   };
   app.get('/repos/octo/hello', (_req, res) => {
+    apiState.repoCalls += 1;
     if (apiState.failRepo) { res.status(500).json({ message: 'boom' }); return; }
     res.json(repoRaw);
   });
@@ -107,6 +123,7 @@ async function startMockApi(): Promise<void> {
   });
   app.get('/repos/octo/hello/issues', (req, res) => {
     const state = req.query.state === 'closed' ? 'closed' : 'open';
+    if (state === 'open') apiState.openIssuesCalls += 1;
     // 共 10 条：其中 3 条是 PR → 7 个 Issue；open 的 PR 有 2 个。
     const total = state === 'closed' ? 8 : 10;
     res.setHeader('Link', `<https://api.github.com/repos/octo/hello/issues?state=${state}&per_page=1&page=${total}>; rel="last"`);
@@ -244,4 +261,88 @@ test('getRepoInsights 没有 GitHub 远端时只返回本地数据', async () =>
   assert.equal(data2.github!.meta.stars, 5);
   assert.equal(data2.githubError, null);
   assert.equal(data2.local.commits, 2);
+});
+
+test('insights 缓存：并发请求单飞、GitHub API 并发受限、有 open_issues_count 时跳过 open issues 请求', async () => {
+  writeGithubAuth({ token: 'test-token', login: 'octo', name: 'Octo', avatarUrl: null, htmlUrl: null, savedAt: Date.now() });
+  clearInsightsCache();
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  apiState.repoCalls = 0;
+  apiState.openIssuesCalls = 0;
+  apiState.activeApi = 0;
+  apiState.maxActiveApi = 0;
+  apiState.delayMs = 25;
+  try {
+    const [a, b] = await Promise.all([
+      getRepoInsights(repo, { fresh: true }),
+      getRepoInsights(repo, { fresh: true }),
+    ]);
+    assert.equal(a.github?.meta.stars, 5);
+    assert.equal(b.github?.meta.stars, 5);
+    assert.deepEqual(a.warnings, []);
+    assert.equal(apiState.repoCalls, 1, 'concurrent fresh requests should share one build');
+    assert.equal(apiState.openIssuesCalls, 0, 'open issues request should be skipped when meta.openIssues exists');
+    assert.ok(apiState.maxActiveApi <= 4, `GitHub API concurrency exceeded: ${apiState.maxActiveApi}`);
+    const cached = await getRepoInsights(repo);
+    assert.equal(cached.cached, true);
+    assert.equal(cached.stale, undefined);
+  } finally {
+    apiState.delayMs = 0;
+  }
+});
+
+test('GET /api/github/insights 支持 ETag 与 If-None-Match 304', async () => {
+  clearInsightsCache();
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  rememberRepo(repo);
+  const app = express();
+  registerGithubRoutes(app);
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const url = `http://127.0.0.1:${addr.port}/api/github/insights?repo=${encodeURIComponent(repo)}`;
+    const r1 = await fetch(url);
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get('etag');
+    assert.ok(etag && etag.startsWith('"'));
+    assert.equal(r1.headers.get('cache-control'), 'private, no-cache');
+    const body1 = await r1.json() as { cached: boolean; github: { meta: { stars: number } } };
+    assert.equal(body1.cached, false);
+    assert.equal(body1.github.meta.stars, 5);
+    const r2 = await fetch(url, { headers: { 'if-none-match': etag! } });
+    assert.equal(r2.status, 304);
+    assert.equal(await r2.text(), '');
+    const r3 = await fetch(url, { headers: { 'if-none-match': `W/${etag}` } });
+    assert.equal(r3.status, 304);
+    const r4 = await fetch(`${url}&fresh=1`, { headers: { 'if-none-match': etag! } });
+    assert.equal(r4.status, 304);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('getRepoInsights：GitHub 刷新失败或仓库失效时回退 stale 缓存', async () => {
+  clearInsightsCache();
+  const repo = makeRepo('https://github.com/octo/hello.git');
+  const first = await getRepoInsights(repo, { fresh: true });
+  assert.ok(first.github);
+  assert.equal(first.stale, undefined);
+  apiState.failRepo = true;
+  try {
+    const stale = await getRepoInsights(repo, { fresh: true });
+    assert.equal(stale.cached, true);
+    assert.equal(stale.stale, true);
+    assert.equal(stale.github?.meta.stars, 5);
+    assert.ok(stale.warnings.some((w) => w.includes('刷新失败')));
+  } finally {
+    apiState.failRepo = false;
+  }
+  fs.rmSync(repo, { recursive: true, force: true });
+  const stale2 = await getRepoInsights(repo, { fresh: true });
+  assert.equal(stale2.cached, true);
+  assert.equal(stale2.stale, true);
+  assert.equal(stale2.github?.meta.stars, 5);
 });

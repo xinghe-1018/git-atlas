@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### Added
+- 性能与稳定性改造（见 `docs/PERFORMANCE-REDESIGN.md`）：只读查询缓存（仓库状态签名 key、不可变提交详情按 SHA 缓存、single-flight、失败不缓存、64MB 字节预算 LRU，`GIT_ATLAS_CACHE_BYTES` 可调）与 `GET /api/cache/stats`。
+- 实时刷新：`GET /api/events` SSE 监听工作区与 `.git` 变化（180ms 防抖、250ms 最小间隔、20s ping），前端在 12 秒轮询之外即时刷新，切走或关闭自动清理。
+- 写操作安全边界：仓库级写锁串行化并发写（冲突返回 409 `REPO_BUSY`）；工作区路径守卫拒绝绝对路径 / `..` / `.git` / NUL / 换行 / `-` 开头，并解析符号链接与 junction 确认真实路径在仓库内；服务端校验 loopback `Host`、跨站 `Origin` / `Sec-Fetch-Site` 与 JSON `Content-Type`，CSP 收紧。
+- GitHub 认证改用 `GIT_ASKPASS` 辅助脚本注入，令牌不再出现在子进程环境变量；项目数据接口支持 ETag / 304、single-flight、60 秒缓存与刷新失败回退 stale 数据；GitHub 并发受限。
+- 仓库目录 1000 仓库合并与视图改为线性复杂度并缓存已知集合（冷 7.0s → 44ms，热 4.5ms）；项目数据聚合合并 git 根提交 / 作者日期查询、GitHub 请求 10 → 9。
+- 前端修复：冲突编辑草稿按仓库持久化并在刷新 / 切换文件后保留、变基计划与 reword 消息持久化、历史选择跨轮询保留、极简保存撤销按钮在 HEAD 变化后清理、工作台写操作串行；专业视图与分析页改懒加载分包。
 - 全盘仓库扫描：`POST /api/repos/scan` 支持 `scope: "all"`（扫描本机所有磁盘根，预算 300000 目录 / 120s / 5000 仓库、深度 8）；扫描中仓库目录实时逐行显示新发现的项目，切走页面或打开仓库不取消扫描；成功后整体替换 discovered，并把上次扫描范围记入 `RepoCatalogView.scanScope`。
 - GitHub 登录与导入：欢迎页新增「从 GitHub 导入」，用个人访问令牌登录后列出 / 搜索账号可见仓库，点一行克隆到 `~/GitAtlas/<repo>` 并直接打开；登录后 clone / fetch / pull / push 等自动注入仅对 `https://github.com/` 生效的认证；令牌只保存在状态目录 `credentials.json`，可一键退出登录。
 - GitHub 相关 API：`GET /api/github/status`、`POST /api/github/login`、`POST /api/github/logout`、`GET /api/github/repos`、`POST /api/github/import`；新增 `tests/github.test.ts` 用本地 mock API 与裸仓库覆盖登录、列表、搜索、导入、失败清理与令牌隔离。
@@ -32,6 +38,12 @@
 - 极简工作台改为紧凑单屏信息架构：顶栏承载项目 / 分支 / 同步 / 刷新 / 更多，主区由状态行、单行保存、版本时间线与内联详情组成，同步与更多不再占用底部标签栏。
 
 ### Fixed
+- 修复交互式变基在冲突后继续时自定义 reword / squash 消息错位或被原始消息覆盖的问题（消息编辑器按被编辑的原始说明匹配事件，commit 注释不参与匹配）。
+- 修复解决冲突后 `both` 仍按 UTF-8 写出导致 GBK 文本丢失、以及 GBK 文本被误判为二进制的问题（严格 UTF-8 解码失败时回退 GB18030，NUL 仍判二进制）。
+- 修复并发写同一仓库时快照 / 提交互相踩踏、部分 POST 路由未加仓库锁的问题。
+- 修复 `git stash push -u` 在全局 `GIT_LITERAL_PATHSPECS=1` 下不清走未跟踪文件的问题（仅对显式路径参数设置字面量 pathspec）。
+- 修复跨分支撤销保存会错误撤回其他分支提交的问题（返回 409 `BRANCH_CHANGED` 并保留 HEAD 与保存标记）。
+- 修复 `clean` 预览不包含 ignored 文件、与执行参数不一致的问题（统一使用 `-ndx` 预览并校验请求路径在预览范围内）。
 - GitHub 导入 / 登录错误在极简模式下直接显示服务端可读原因，不再叠加重复详情或显示无关的权限说明。
 - 修复 GitHub 弹窗搜索框的放大镜图标压住 placeholder 的样式问题，搜索框恢复常规字体（等宽字体只用于令牌输入框）。
 - 修正仓库扫描测试中全盘预算的过时断言（与新预算 300000 / 120s / 5000 对齐）。

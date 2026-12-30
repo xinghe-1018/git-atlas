@@ -1,5 +1,5 @@
 import type { CommitFile, FileStatus, RepoInfo, WorktreeStatus } from '@shared/types';
-import { ApiError, errorText } from '../../api';
+import { ApiError, errorText, isWriteBusyError } from '../../api';
 import type { ViewKey } from '../../view-types';
 
 export interface SimpleViewProps {
@@ -40,7 +40,11 @@ export function plainError(err: unknown, fallback: string): PlainError {
   const reason = typeof rec?.reason === 'string' ? rec.reason : undefined;
   const skipped = typeof rec?.skipped === 'string' ? rec.skipped : undefined;
   let title = fallback;
-  if (code && code.startsWith('GITHUB_')) {
+  if (isWriteBusyError(err)) {
+    title = typeof rec?.message === 'string' && rec.message
+      ? rec.message
+      : (err instanceof ApiError && err.message) || '项目正忙，请稍后再试。';
+  } else if (code && code.startsWith('GITHUB_')) {
     title = (err instanceof ApiError && err.message) || fallback;
   } else if (code === 'IDENTITY_MISSING') {
     title = '还没有设置名字和邮箱，请到专业模式里设置。';
@@ -60,8 +64,6 @@ export function plainError(err: unknown, fallback: string): PlainError {
     title = '还有没完成的操作，请先处理完。';
   } else if (code === 'REPO_CONFLICTED') {
     title = '还有冲突没解决，请先处理。';
-  } else if (code === 'REPO_BUSY') {
-    title = '项目正忙，请稍后再试。';
   } else if (code === 'REPO_NOT_OPEN') {
     title = '这个项目还没打开，请重新打开。';
   } else if (code === 'GIT_FAILED' && (step === 'commit' || staged === true)) {
@@ -117,7 +119,7 @@ export function plainError(err: unknown, fallback: string): PlainError {
     if (parts.length > 0) full = parts.join('\n');
     else if (typeof rec.message === 'string') full = rec.message;
   }
-  return { title, detail: full && full !== title ? full : undefined };
+  return { title, detail: isWriteBusyError(err) ? undefined : (full && full !== title ? full : undefined) };
 }
 
 export type PlainTone = 'mod' | 'add' | 'del' | 'conf' | 'other';

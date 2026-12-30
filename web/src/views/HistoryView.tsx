@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag,
   RefreshCw, X, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
@@ -34,6 +34,8 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const selectedShaRef = useRef<string | null>(null);
+  selectedShaRef.current = selectedSha;
 
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -43,6 +45,8 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
   const [fileDiffLoading, setFileDiffLoading] = useState(false);
 
   const [blamePath, setBlamePath] = useState('');
+  const blamePathRef = useRef('');
+  blamePathRef.current = blamePath;
   const [blame, setBlame] = useState<BlameLine[] | null>(null);
   const [blameLoading, setBlameLoading] = useState(false);
 
@@ -63,7 +67,19 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
       .then((res) => {
         if (cancelled) return;
         setLog(res);
-        setSelectedSha((prev) => (prev && res.commits.some((c) => c.sha === prev) ? prev : (res.commits[0]?.sha ?? null)));
+        const first = res.commits[0]?.sha ?? null;
+        const prev = selectedShaRef.current;
+        if (!prev) {
+          setSelectedSha(first);
+        } else if (prev !== first && !res.commits.some((c) => c.sha === prev)) {
+          // 轮询的首页/筛选结果可能不含已选提交；确认它确实消失（被重写/清理）后才改选。
+          void api.commitDetail(repo, prev)
+            .then(() => { /* 提交仍在（可能在后续分页），保留选中。 */ })
+            .catch(() => {
+              if (cancelled) return;
+              setSelectedSha((cur) => (cur === prev ? first : cur));
+            });
+        }
       })
       .catch((e) => { if (!cancelled) { setLog({ commits: [], hasMore: false, headSha: null }); toast.error('读取提交历史失败', errorDetail(e) || errorText(e)); } })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -95,25 +111,55 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
   };
 
   // Load details of the selected commit.
+  const detailShaRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!selectedSha) { setDetail(null); return; }
+    if (!selectedSha) {
+      detailShaRef.current = null;
+      setDetail(null);
+      setDetailLoading(false);
+      return;
+    }
+    const selectionChanged = detailShaRef.current !== selectedSha;
+    detailShaRef.current = selectedSha;
     let cancelled = false;
-    setDetailLoading(true);
-    setDetail(null);
+    if (selectionChanged) {
+      setDetailLoading(true);
+      setDetail(null);
+      setFileSel(null);
+      setFileDiff(null);
+      setFileDiffLoading(false);
+      setBlame(null);
+      setBlamePath('');
+    }
     api.commitDetail(repo, selectedSha)
       .then((d) => {
         if (cancelled) return;
         setDetail(d);
-        setFileSel(null);
-        setFileDiff(null);
-        setBlame(null);
-        setBlamePath((prev) => {
-          if (prev && d.files.some((f) => f.path === prev) && !prev) return prev;
+        if (selectionChanged) {
+          setFileSel(null);
+          setFileDiff(null);
+          setBlame(null);
           const first = d.files.find((f) => f.status !== 'D');
-          return first ? first.path : '';
-        });
+          setBlamePath(first ? first.path : '');
+        } else {
+          // revision 刷新只更新详情，保留文件选择、文件差异与行级追溯；目标不存在时才回落。
+          setFileSel((prev) => (prev && d.files.some((f) => f.path === prev) ? prev : null));
+          setFileDiff((prev) => (prev && d.files.some((f) => f.path === prev.path) ? prev : null));
+          setBlamePath((prev) => {
+            if (prev && d.files.some((f) => f.path === prev)) return prev;
+            const first = d.files.find((f) => f.status !== 'D');
+            return first ? first.path : '';
+          });
+          if (!blamePathRef.current || !d.files.some((f) => f.path === blamePathRef.current)) setBlame(null);
+        }
       })
-      .catch((e) => { if (!cancelled) { setDetail(null); toast.error('读取提交详情失败', errorDetail(e) || errorText(e)); } })
+      .catch((e) => {
+        if (cancelled) return;
+        if (selectionChanged) {
+          setDetail(null);
+          toast.error('读取提交详情失败', errorDetail(e) || errorText(e));
+        }
+      })
       .finally(() => { if (!cancelled) setDetailLoading(false); });
     return () => { cancelled = true; };
   }, [repo, selectedSha, revision, toast]);
@@ -220,16 +266,6 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
       throw e;
     }
   };
-
-  // Auto-init blame path when detail arrives or the selected commit changes.
-  useEffect(() => {
-    if (!detail) return;
-    if (!blamePath || !detail.files.some((f) => f.path === blamePath)) {
-      const first = detail.files.find((f) => f.status !== 'D');
-      setBlamePath(first ? first.path : '');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail]);
 
   const graphWidth = Math.max(60, graph.laneCount * 18 + 30);
 

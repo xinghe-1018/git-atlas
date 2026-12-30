@@ -1,6 +1,12 @@
 import type express from 'express';
 import { requireRepo } from '../git/repo.ts';
 import * as ops from '../git/ops.ts';
+import { withRepoLock } from '../git/save-pipeline.ts';
+
+/** 所有写操作共用每仓库一把 FIFO 锁（与保存/撤销同一把），避免并发写坏 index/HEAD。 */
+function write<T>(repo: string, fn: () => Promise<T>): Promise<T> {
+  return withRepoLock(repo, fn);
+}
 
 function postBody(req: express.Request): Record<string, unknown> {
   const b = req.body;
@@ -25,53 +31,53 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/branches/create', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.createBranch(repo, body));
+    res.json(await write(repo, () => ops.createBranch(repo, body)));
   });
   app.post('/api/branches/checkout', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.checkoutBranch(repo, body));
+    res.json(await write(repo, () => ops.checkoutBranch(repo, body)));
   });
   app.post('/api/branches/delete', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.deleteBranch(repo, body));
+    res.json(await write(repo, () => ops.deleteBranch(repo, body)));
   });
   app.post('/api/branches/rename', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.renameBranch(repo, body));
+    res.json(await write(repo, () => ops.renameBranch(repo, body)));
   });
   app.post('/api/branches/merge', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.mergeBranch(repo, body));
+    res.json(await write(repo, () => ops.mergeBranch(repo, body)));
   });
   app.post('/api/branches/rebase', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.rebaseBranch(repo, body));
+    res.json(await write(repo, () => ops.rebaseBranch(repo, body)));
   });
   app.post('/api/branches/cherry-pick', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.cherryPick(repo, body));
+    res.json(await write(repo, () => ops.cherryPick(repo, body)));
   });
   app.post('/api/branches/reset', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.resetBranch(repo, body));
+    res.json(await write(repo, () => ops.resetBranch(repo, body)));
   });
   app.post('/api/branches/revert', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.revertCommit(repo, body));
+    res.json(await write(repo, () => ops.revertCommit(repo, body)));
   });
 
   // ---------- in-progress operations ----------
   app.post('/api/ops/continue', async (req, res) => {
     const { repo } = await postRepo(req);
-    res.json(await ops.controlOperation(repo, 'continue'));
+    res.json(await write(repo, () => ops.controlOperation(repo, 'continue')));
   });
   app.post('/api/ops/abort', async (req, res) => {
     const { repo } = await postRepo(req);
-    res.json(await ops.controlOperation(repo, 'abort'));
+    res.json(await write(repo, () => ops.controlOperation(repo, 'abort')));
   });
   app.post('/api/ops/skip', async (req, res) => {
     const { repo } = await postRepo(req);
-    res.json(await ops.controlOperation(repo, 'skip'));
+    res.json(await write(repo, () => ops.controlOperation(repo, 'skip')));
   });
 
   // ---------- remotes ----------
@@ -81,31 +87,31 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/remotes/add', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.addRemote(repo, body));
+    res.json(await write(repo, () => ops.addRemote(repo, body)));
   });
   app.post('/api/remotes/remove', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.removeRemote(repo, body));
+    res.json(await write(repo, () => ops.removeRemote(repo, body)));
   });
   app.post('/api/remotes/rename', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.renameRemote(repo, body));
+    res.json(await write(repo, () => ops.renameRemote(repo, body)));
   });
   app.post('/api/remotes/set-url', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.setRemoteUrl(repo, body));
+    res.json(await write(repo, () => ops.setRemoteUrl(repo, body)));
   });
   app.post('/api/remotes/fetch', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.fetchRemote(repo, body));
+    res.json(await write(repo, () => ops.fetchRemote(repo, body)));
   });
   app.post('/api/remotes/pull', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.pullRemote(repo, body));
+    res.json(await write(repo, () => ops.pullRemote(repo, body)));
   });
   app.post('/api/remotes/push', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.pushRemote(repo, body));
+    res.json(await write(repo, () => ops.pushRemote(repo, body)));
   });
 
   // ---------- tags ----------
@@ -115,15 +121,15 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/tags/create', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.createTag(repo, body));
+    res.json(await write(repo, () => ops.createTag(repo, body)));
   });
   app.post('/api/tags/delete', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.deleteTag(repo, body));
+    res.json(await write(repo, () => ops.deleteTag(repo, body)));
   });
   app.post('/api/tags/push', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.pushTag(repo, body));
+    res.json(await write(repo, () => ops.pushTag(repo, body)));
   });
 
   // ---------- stash ----------
@@ -137,15 +143,15 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/stash/push', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.stashPush(repo, body));
+    res.json(await write(repo, () => ops.stashPush(repo, body)));
   });
   app.post('/api/stash/apply', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.stashApply(repo, body));
+    res.json(await write(repo, () => ops.stashApply(repo, body)));
   });
   app.post('/api/stash/drop', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.stashDrop(repo, body));
+    res.json(await write(repo, () => ops.stashDrop(repo, body)));
   });
 
   // ---------- conflicts ----------
@@ -159,11 +165,11 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/conflicts/resolve', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.resolveConflict(repo, body));
+    res.json(await write(repo, () => ops.resolveConflict(repo, body)));
   });
   app.post('/api/conflicts/mark-resolved', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.markResolved(repo, body));
+    res.json(await write(repo, () => ops.markResolved(repo, body)));
   });
 
   // ---------- advanced: interactive rebase ----------
@@ -173,7 +179,7 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/advanced/rebase-interactive', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.rebaseInteractive(repo, body));
+    res.json(await write(repo, () => ops.rebaseInteractive(repo, body)));
   });
 
   // ---------- advanced: worktrees ----------
@@ -183,15 +189,15 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/worktrees/add', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.addWorktree(repo, body));
+    res.json(await write(repo, () => ops.addWorktree(repo, body)));
   });
   app.post('/api/worktrees/remove', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.removeWorktree(repo, body));
+    res.json(await write(repo, () => ops.removeWorktree(repo, body)));
   });
   app.post('/api/worktrees/prune', async (req, res) => {
     const { repo } = await postRepo(req);
-    res.json(await ops.pruneWorktrees(repo));
+    res.json(await write(repo, () => ops.pruneWorktrees(repo)));
   });
 
   // ---------- advanced: submodules ----------
@@ -201,15 +207,15 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/submodules/update', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.updateSubmodules(repo, body));
+    res.json(await write(repo, () => ops.updateSubmodules(repo, body)));
   });
   app.post('/api/submodules/sync', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.syncSubmodules(repo, body));
+    res.json(await write(repo, () => ops.syncSubmodules(repo, body)));
   });
   app.post('/api/submodules/add', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.addSubmodule(repo, body));
+    res.json(await write(repo, () => ops.addSubmodule(repo, body)));
   });
 
   // ---------- advanced: bisect ----------
@@ -219,25 +225,26 @@ export function registerOpsRoutes(app: express.Express): void {
   });
   app.post('/api/bisect/start', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.startBisect(repo, body));
+    res.json(await write(repo, () => ops.startBisect(repo, body)));
   });
   app.post('/api/bisect/mark', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.markBisect(repo, body));
+    res.json(await write(repo, () => ops.markBisect(repo, body)));
   });
   app.post('/api/bisect/reset', async (req, res) => {
     const { repo } = await postRepo(req);
-    res.json(await ops.resetBisect(repo));
+    res.json(await write(repo, () => ops.resetBisect(repo)));
   });
 
   // ---------- advanced: clean ----------
   app.get('/api/advanced/clean-preview', async (req, res) => {
     const repo = await getRepo(req);
-    res.json(await ops.cleanPreview(repo));
+    const raw = String(req.query.includeIgnored ?? '');
+    res.json(await ops.cleanPreview(repo, raw === '1' || raw === 'true'));
   });
   app.post('/api/advanced/clean', async (req, res) => {
     const { repo, body } = await postRepo(req);
-    res.json(await ops.cleanUntracked(repo, body));
+    res.json(await write(repo, () => ops.cleanUntracked(repo, body)));
   });
 
   // ---------- reflog ----------

@@ -11,6 +11,9 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { Collapse, EmptyState, Spinner } from '../components/ui';
 import { fileBase, fileDir, statusLabel, fmtDuration } from '../lib/format';
+import { clearCommitDraft, loadCommitDraft, saveCommitDraft } from '../lib/drafts';
+
+type WorkingOp = { kind: 'stage' | 'unstage' | 'discard' | 'stage-all' | 'unstage-all' | 'hunk' | 'commit'; path?: string; hunk?: number };
 
 function StatusCode({ code }: { code: string }) {
   const cls = code === '?' ? 'Q' : code;
@@ -24,16 +27,34 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
   const [diffStaged, setDiffStaged] = useState(false);
   const [diff, setDiff] = useState<DiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
-  const [hunkBusy, setHunkBusy] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [rowBusy, setRowBusy] = useState<string | null>(null);
-  const [message, setMessage] = useState('');
+  const [op, setOp] = useState<WorkingOp | null>(null);
+  const opRef = useRef<WorkingOp | null>(null);
+  const [message, setMessageState] = useState(() => loadCommitDraft(repo, info.branch));
+  const draftScopeRef = useRef(repo + '\0' + (info.branch || ''));
   const [amend, setAmend] = useState(false);
   const [signoff, setSignoff] = useState(false);
   const [allowEmpty, setAllowEmpty] = useState(false);
   const [noVerify, setNoVerify] = useState(false);
-  const [committing, setCommitting] = useState(false);
   const diffKeyRef = useRef<string | null>(null);
+
+  const opBusy = op !== null;
+  const committing = op?.kind === 'commit';
+  const hunkBusy = op?.kind === 'hunk' ? (op.hunk ?? null) : null;
+  const rowBusy = op && op.kind !== 'commit' && op.kind !== 'hunk' ? (op.path ?? null) : null;
+
+  // 提交说明草稿按项目 + 分支保存；切分支载入各自草稿，避免旧分支文案残留。
+  useEffect(() => {
+    const scope = repo + '\0' + (info.branch || '');
+    if (draftScopeRef.current === scope) return;
+    draftScopeRef.current = scope;
+    setMessageState(loadCommitDraft(repo, info.branch));
+  }, [repo, info.branch]);
+
+  const setMessage = (value: string) => {
+    setMessageState(value);
+    if (value) saveCommitDraft(repo, info.branch, value);
+    else clearCommitDraft(repo, info.branch);
+  };
 
   const files = status?.files ?? [];
   const statusLoading = !status;
@@ -88,30 +109,34 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
     setDiffStaged(f.staged && !f.unstaged && !f.untracked);
   };
 
-  const run = async (fn: () => Promise<unknown>, okMsg: string, failMsg: string, rowKey?: string) => {
-    setBusy(true);
-    if (rowKey) setRowBusy(rowKey);
+  // 所有写操作共用一个进行中状态：任意暂存/取消/放弃/块操作/提交未完成时，其余写操作一律禁用并串行。
+  const run = async (next: WorkingOp, fn: () => Promise<unknown>, okMsg: string, failMsg: string, onSuccess?: () => void) => {
+    if (opRef.current) return;
+    opRef.current = next;
+    setOp(next);
     try {
       await fn();
       if (okMsg) toast.success(okMsg);
+      onSuccess?.();
       refresh();
     } catch (e) {
       toast.error(failMsg, errorDetail(e) || errorText(e));
     } finally {
-      setBusy(false);
-      if (rowKey) setRowBusy((cur) => (cur === rowKey ? null : cur));
+      opRef.current = null;
+      setOp(null);
     }
   };
 
-  const stageOne = (f: FileStatus) => run(() => api.stage(repo, [f.path]), '已暂存 ' + fileBase(f.path), '暂存失败', f.path);
-  const unstageOne = (f: FileStatus) => run(() => api.unstage(repo, [f.path]), '已取消暂存 ' + fileBase(f.path), '取消暂存失败', f.path);
+  const stageOne = (f: FileStatus) => run({ kind: 'stage', path: f.path }, () => api.stage(repo, [f.path]), '已暂存 ' + fileBase(f.path), '暂存失败');
+  const unstageOne = (f: FileStatus) => run({ kind: 'unstage', path: f.path }, () => api.unstage(repo, [f.path]), '已取消暂存 ' + fileBase(f.path), '取消暂存失败');
 
   const stageAll = (list: FileStatus[]) =>
-    run(() => api.stage(repo, list.map((f) => f.path)), '已暂存 ' + list.length + ' 个文件', '批量暂存失败');
+    run({ kind: 'stage-all' }, () => api.stage(repo, list.map((f) => f.path)), '已暂存 ' + list.length + ' 个文件', '批量暂存失败');
   const unstageAll = (list: FileStatus[]) =>
-    run(() => api.unstage(repo, list.map((f) => f.path)), '已取消暂存 ' + list.length + ' 个文件', '批量取消暂存失败');
+    run({ kind: 'unstage-all' }, () => api.unstage(repo, list.map((f) => f.path)), '已取消暂存 ' + list.length + ' 个文件', '批量取消暂存失败');
 
   const discardOne = async (f: FileStatus) => {
+    if (opRef.current) return;
     const ok = await confirm({
       title: f.untracked ? '删除未跟踪文件' : '放弃更改',
       message: f.untracked
@@ -121,28 +146,23 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
       danger: true,
     });
     if (!ok) return;
-    await run(() => api.discard(repo, [f.path]), f.untracked ? '已删除 ' + fileBase(f.path) : '已放弃 ' + fileBase(f.path) + ' 的更改', '放弃更改失败', f.path);
+    await run({ kind: 'discard', path: f.path }, () => api.discard(repo, [f.path]), f.untracked ? '已删除 ' + fileBase(f.path) : '已放弃 ' + fileBase(f.path) + ' 的更改', '放弃更改失败');
   };
 
   const handleStageHunk = async (hunkIndex: number) => {
-    if (!activePath || !selectedFile || selectedFile.conflicted) return;
-    setHunkBusy(hunkIndex);
-    try {
-      await api.stageHunk(repo, activePath, hunkIndex, diffStaged);
-      toast.success(diffStaged ? '已取消暂存该块' : '已暂存该块');
-      refresh();
-    } catch (e) {
-      toast.error('操作该块失败', errorDetail(e) || errorText(e));
-    } finally {
-      setHunkBusy(null);
-    }
+    if (!activePath || !selectedFile || selectedFile.conflicted || opRef.current) return;
+    await run(
+      { kind: 'hunk', path: activePath, hunk: hunkIndex },
+      () => api.stageHunk(repo, activePath, hunkIndex, diffStaged),
+      diffStaged ? '已取消暂存该块' : '已暂存该块',
+      '操作该块失败',
+    );
   };
 
   const doCommit = async () => {
-    if (!message.trim() || committing) return;
-    setCommitting(true);
+    if (!message.trim() || opRef.current || !info.user.name) return;
     const t0 = performance.now();
-    try {
+    await run({ kind: 'commit' }, async () => {
       const res = await api.commit(repo, { message, amend, signoff, allowEmpty, noVerify });
       const ms = Math.round(performance.now() - t0);
       toast.success('提交成功 · ' + res.sha.slice(0, 7), res.subject + '（' + fmtDuration(ms) + '）');
@@ -150,12 +170,7 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
       setAmend(false);
       setAllowEmpty(false);
       setNoVerify(false);
-      refresh();
-    } catch (e) {
-      toast.error('提交失败', errorDetail(e) || errorText(e));
-    } finally {
-      setCommitting(false);
-    }
+    }, '', '提交失败');
   };
 
   const canWorkspaceTab = !!selectedFile && (selectedFile.unstaged || selectedFile.untracked || selectedFile.conflicted);
@@ -213,12 +228,12 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
                   <div className="wt-group__title">
                     <ArrowUp size={12} color="var(--accent-text)" /> 已暂存 <span key={'s' + groups.staged.length} className="wt-group__count num-pop">{groups.staged.length}</span>
                     <span style={{ flex: 1 }} />
-                    <button type="button" className="btn btn--ghost btn--sm" disabled={busy} onClick={() => unstageAll(groups.staged)} title="取消暂存全部（git restore --staged）">
+                    <button type="button" className="btn btn--ghost btn--sm" disabled={opBusy} onClick={() => unstageAll(groups.staged)} title="取消暂存全部（git restore --staged）">
                       <Minus size={12} /> 全部取消
                     </button>
                   </div>
                   {groups.staged.map((f) => (
-                    <FileRow key={'s-' + f.path} f={f} code={f.indexCode} active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'s-' + f.path} f={f} code={f.indexCode} active={activePath === f.path} rowBusy={rowBusy === f.path} actionsDisabled={opBusy} onSelect={() => selectFile(f)}
                       onStage={null} onUnstage={() => unstageOne(f)} onDiscard={f.unstaged ? () => discardOne(f) : null} />
                   ))}
                 </div>
@@ -228,12 +243,12 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
                   <div className="wt-group__title">
                     <ArrowDown size={12} color="var(--amber)" /> 更改 <span key={'m' + groups.changes.length} className="wt-group__count num-pop">{groups.changes.length}</span>
                     <span style={{ flex: 1 }} />
-                    <button type="button" className="btn btn--ghost btn--sm" disabled={busy} onClick={() => stageAll(groups.changes)} title="暂存全部更改（git add）">
+                    <button type="button" className="btn btn--ghost btn--sm" disabled={opBusy} onClick={() => stageAll(groups.changes)} title="暂存全部更改（git add）">
                       <Plus size={12} /> 全部暂存
                     </button>
                   </div>
                   {groups.changes.map((f) => (
-                    <FileRow key={'m-' + f.path} f={f} code={f.worktreeCode} active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'m-' + f.path} f={f} code={f.worktreeCode} active={activePath === f.path} rowBusy={rowBusy === f.path} actionsDisabled={opBusy} onSelect={() => selectFile(f)}
                       onStage={() => stageOne(f)} onUnstage={null} onDiscard={() => discardOne(f)} />
                   ))}
                 </div>
@@ -243,12 +258,12 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
                   <div className="wt-group__title">
                     <FileText size={12} color="var(--blue)" /> 未跟踪 <span key={'u' + groups.untracked.length} className="wt-group__count num-pop">{groups.untracked.length}</span>
                     <span style={{ flex: 1 }} />
-                    <button type="button" className="btn btn--ghost btn--sm" disabled={busy} onClick={() => stageAll(groups.untracked)} title="暂存全部未跟踪文件（git add）">
+                    <button type="button" className="btn btn--ghost btn--sm" disabled={opBusy} onClick={() => stageAll(groups.untracked)} title="暂存全部未跟踪文件（git add）">
                       <Plus size={12} /> 全部暂存
                     </button>
                   </div>
                   {groups.untracked.map((f) => (
-                    <FileRow key={'u-' + f.path} f={f} code="?" active={activePath === f.path} rowBusy={rowBusy === f.path} onSelect={() => selectFile(f)}
+                    <FileRow key={'u-' + f.path} f={f} code="?" active={activePath === f.path} rowBusy={rowBusy === f.path} actionsDisabled={opBusy} onSelect={() => selectFile(f)}
                       onStage={() => stageOne(f)} onUnstage={null} onDiscard={() => discardOne(f)} />
                   ))}
                 </div>
@@ -291,7 +306,7 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
             </div>
           </Collapse>
           <div className="wt-commit__foot">
-            <button className="btn btn--primary" onClick={() => void doCommit()} disabled={!message.trim() || committing || !info.user.name}>
+            <button className="btn btn--primary" onClick={() => void doCommit()} disabled={!message.trim() || opBusy || !info.user.name}>
               {committing ? <Spinner size={13} /> : <GitCommitHorizontal size={14} />}
               {amend ? '修订提交' : '提交'}
             </button>
@@ -359,6 +374,7 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
                 binary={diff.binary}
                 staged={diffStaged}
                 hunkBusy={hunkBusy}
+                hunkDisabled={opBusy}
                 onStageHunk={diffStaged ? handleStageHunk : handleStageHunk}
               />
             </>
@@ -382,8 +398,9 @@ function FileRow(props: {
   conflictMode?: boolean;
   onResolve?: () => void;
   rowBusy?: boolean;
+  actionsDisabled?: boolean;
 }) {
-  const { f, code, active, onSelect, onStage, onUnstage, onDiscard, conflictMode, onResolve, rowBusy } = props;
+  const { f, code, active, onSelect, onStage, onUnstage, onDiscard, conflictMode, onResolve, rowBusy, actionsDisabled } = props;
   const dir = fileDir(f.path);
   const base = fileBase(f.path);
   return (
@@ -399,9 +416,9 @@ function FileRow(props: {
           <button type="button" className="btn btn--sm btn--danger" onClick={onResolve} title="解决冲突"><AlertTriangle size={12} /> 解决</button>
         ) : (
           <>
-            {onStage && <button type="button" className="icon-btn icon-btn--sm" disabled={rowBusy} onClick={onStage} title="暂存此文件（git add）">{rowBusy ? <Spinner size={12} /> : <Plus size={14} />}</button>}
-            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" disabled={rowBusy} onClick={onUnstage} title="取消暂存（git restore --staged）">{rowBusy ? <Spinner size={12} /> : <Minus size={14} />}</button>}
-            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={rowBusy} onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'}>{rowBusy ? <Spinner size={12} /> : <Trash2 size={13} />}</button>}
+            {onStage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onStage} title="暂存此文件（git add）">{rowBusy ? <Spinner size={12} /> : <Plus size={14} />}</button>}
+            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onUnstage} title="取消暂存（git restore --staged）">{rowBusy ? <Spinner size={12} /> : <Minus size={14} />}</button>}
+            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={actionsDisabled || rowBusy} onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'}>{rowBusy ? <Spinner size={12} /> : <Trash2 size={13} />}</button>}
           </>
         )}
       </div>

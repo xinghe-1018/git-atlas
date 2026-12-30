@@ -131,15 +131,21 @@ test('github-auth: credentials file is private to state dir and env injects gith
   assert.equal(fs.existsSync(githubAuth.githubCredentialsFile()), true);
   assert.equal(githubAuth.githubCredentialsFile().startsWith(process.env.GIT_ATLAS_HOME as string), true);
   const env = githubAuthConfigEnv();
-  assert.equal(env.GIT_CONFIG_COUNT, '1');
-  assert.equal(env.GIT_CONFIG_KEY_0, 'http.https://github.com/.extraheader');
-  const decoded = Buffer.from(env.GIT_CONFIG_VALUE_0.replace(/^AUTHORIZATION: basic /, ''), 'base64').toString('utf8');
-  assert.equal(decoded, `x-access-token:${token}`);
-  // git 实际能读到该配置，证明 env 形状有效
-  const got = execFileSync('git', ['config', '--get', 'http.https://github.com/.extraheader'], {
-    env: { ...process.env, ...env }, encoding: 'utf8',
-  }).trim();
-  assert.equal(got, env.GIT_CONFIG_VALUE_0);
+  // 凭据走 GIT_ASKPASS，不再放进 GIT_CONFIG_* 环境变量（钩子子进程无法继承 PAT）。
+  assert.equal(typeof env.GIT_ASKPASS, 'string');
+  assert.equal(env.GIT_CONFIG_VALUE_0, undefined);
+  assert.equal(env.GIT_CONFIG_COUNT, undefined);
+  assert.equal(Object.values(env).some((v) => v.includes(token)), false);
+  const ask = (prompt: string): string => {
+    const askEnv = { ...process.env, ...env };
+    if (process.platform === 'win32') {
+      return execFileSync(process.env.ComSpec || 'cmd.exe', ['/c', env.GIT_ASKPASS, prompt], { env: askEnv, encoding: 'utf8' }).trim();
+    }
+    return execFileSync(env.GIT_ASKPASS, [prompt], { env: askEnv, encoding: 'utf8' }).trim();
+  };
+  assert.equal(ask("Username for 'https://github.com': "), 'x-access-token');
+  assert.equal(ask("Password for 'https://x-access-token@github.com': "), token);
+  assert.equal(ask("Password for 'https://example.com': "), '');
   githubAuth.clearGithubAuth();
   assert.equal(readGithubAuth(), null);
   assert.deepEqual(githubAuthConfigEnv(), {});

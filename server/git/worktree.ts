@@ -6,6 +6,7 @@ import { rawStatus, parsePorcelainV2 } from './status.ts';
 import { getSnapshot } from './session.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { requireString, safeRef } from './repo.ts';
+import { toRepoRelPath, assertRepoPath, absRepoPath } from './paths.ts';
 import type { DiffResult, OpResult, WorktreeStatus } from '../../shared/types.ts';
 
 export function toPosix(p: string): string {
@@ -13,12 +14,7 @@ export function toPosix(p: string): string {
 }
 
 function normalizeRelPath(p: string): string {
-  let rel = p.replace(/\\/g, '/').trim();
-  while (rel.startsWith('./')) rel = rel.slice(2);
-  if (!rel || rel.startsWith('/') || rel.startsWith('-') || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..')) {
-    throw badRequest(`无效的文件路径：${p}`);
-  }
-  return rel;
+  return toRepoRelPath(p, 'path');
 }
 
 export { rawStatus, parsePorcelainV2 };
@@ -32,6 +28,8 @@ function parseNumstatAndName(out: string): void { void out; }
 
 export async function getDiff(repo: string, rawPath: unknown, staged: boolean): Promise<DiffResult> {
   const rel = normalizeRelPath(requireString(rawPath, 'path'));
+  // 拒绝 .git 与经符号链接 / junction 逃出仓库的路径（未跟踪文件读取与 .git/config 外泄面）。
+  await assertRepoPath(repo, rel);
   const common = ['--no-color', '--no-ext-diff', '--unified=3'];
   const diffArgs = staged
     ? ['diff', '--cached', ...common, '--', rel]
@@ -43,7 +41,7 @@ export async function getDiff(repo: string, rawPath: unknown, staged: boolean): 
   let unified = r.stdout;
   let untracked = false;
   let binary = false;
-  const abs = path.join(repo, ...rel.split('/'));
+  const abs = absRepoPath(repo, rel);
 
   if (!staged && unified.trim() === '') {
     // untracked?
@@ -142,11 +140,13 @@ function okFromResult(r: { stdout: string; stderr: string; code: number; command
 
 export async function stagePaths(repo: string, paths: unknown): Promise<OpResult> {
   const list = normalizePaths(paths);
+  await Promise.all(list.map((rel) => assertRepoPath(repo, rel)));
   return okFromResult(await runGit(repo, ['add', '--', ...list]));
 }
 
 export async function unstagePaths(repo: string, paths: unknown): Promise<OpResult> {
   const list = normalizePaths(paths);
+  await Promise.all(list.map((rel) => assertRepoPath(repo, rel)));
   const hasHead = (await runGit(repo, ['rev-parse', '--verify', '-q', 'HEAD'], { silent: true })).code === 0;
   if (hasHead) {
     return okFromResult(await runGit(repo, ['restore', '--staged', '--', ...list]));
@@ -156,6 +156,7 @@ export async function unstagePaths(repo: string, paths: unknown): Promise<OpResu
 
 export async function discardPaths(repo: string, paths: unknown): Promise<OpResult> {
   const list = normalizePaths(paths);
+  await Promise.all(list.map((rel) => assertRepoPath(repo, rel)));
   const status = await rawStatus(repo);
   const byPath = new Map(status.files.map((f) => [f.path, f]));
   const outputs: string[] = [];
@@ -166,6 +167,9 @@ export async function discardPaths(repo: string, paths: unknown): Promise<OpResu
     if (!info) continue;
     if (info.untracked) {
       const r = await runGit(repo, ['clean', '-fd', '--', rel]);
+      if (r.code !== 0) {
+        throw new HttpError(422, firstLine(r.stderr || r.stdout) || '放弃修改失败', { code: 'GIT_FAILED', detail: (r.stderr || r.stdout || '').trim(), command: r.command });
+      }
       outputs.push(r.stdout + r.stderr);
       continue;
     }
@@ -181,7 +185,7 @@ export async function discardPaths(repo: string, paths: unknown): Promise<OpResu
       // staged new file not in HEAD → unstage and delete worktree copy
       const r = await runGit(repo, ['rm', '--cached', '-f', '--ignore-unmatch', '--', rel]);
       if (r.code !== 0) throw new HttpError(422, firstLine(r.stderr) || '放弃修改失败', { detail: r.stderr, command: r.command });
-      const abs = path.join(repo, ...rel.split('/'));
+      const abs = absRepoPath(repo, rel);
       if (fs.existsSync(abs)) await fsp.rm(abs, { recursive: true, force: true });
       outputs.push(r.stdout + r.stderr);
     } else {
@@ -221,6 +225,7 @@ function finishHunk(lines: string[]): string {
 
 export async function stageHunk(repo: string, input: { path?: unknown; hunkIndex?: unknown; staged?: unknown }): Promise<OpResult> {
   const rel = normalizeRelPath(requireString(input.path, 'path'));
+  await assertRepoPath(repo, rel);
   const hunkIndex = Number(input.hunkIndex);
   if (!Number.isInteger(hunkIndex) || hunkIndex < 0) throw badRequest('无效的 hunkIndex');
   const fromStaged = input.staged === true;

@@ -228,8 +228,21 @@ export const api = {
   clearJournal: () => request<{ ok: true }>('DELETE', '/api/journal'),
 };
 
+/** 409 / 423 或仓库写锁：服务端返回的提示可直接展示，不拼 git 细节。 */
+export function isWriteBusyError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status === 409 || err.status === 423 || err.code === 'REPO_BUSY' || err.code === 'WRITE_BUSY' || err.code === 'REPO_LOCKED';
+  }
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    return rec.status === 409 || rec.status === 423 || rec.code === 'REPO_BUSY' || rec.code === 'WRITE_BUSY' || rec.code === 'REPO_LOCKED';
+  }
+  return false;
+}
+
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) {
+    if (isWriteBusyError(err)) return err.message;
     if (err.detail && err.detail !== err.message) return err.message + ' — ' + err.detail.split('\n').filter(Boolean)[0];
     return err.message;
   }
@@ -238,6 +251,8 @@ export function errorText(err: unknown): string {
 }
 
 export function errorDetail(err: unknown): string | undefined {
+  // 写锁提示以 ApiError.message 为准，调用方的 `errorDetail(e) || errorText(e)` 会落到干净的服务端文案。
+  if (isWriteBusyError(err)) return undefined;
   if (err instanceof ApiError) {
     const parts: string[] = [];
     if (err.detail) parts.push(err.detail);

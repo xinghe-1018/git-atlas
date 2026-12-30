@@ -89,11 +89,12 @@ export function DiffView(props: {
   staged?: boolean;
   onStageHunk?: (hunkIndex: number) => void;
   hunkBusy?: number | null;
+  hunkDisabled?: boolean;
   sign?: boolean;
   stageLabel?: string;
   unstageLabel?: string;
 }) {
-  const { unified, binary, staged = false, onStageHunk, hunkBusy = null } = props;
+  const { unified, binary, staged = false, onStageHunk, hunkBusy = null, hunkDisabled = false } = props;
   const parsed = useMemo(() => parseUnified(unified || ''), [unified]);
 
   if (binary) {
@@ -121,7 +122,7 @@ export function DiffView(props: {
                 <button
                   type="button"
                   className="btn btn--sm"
-                  disabled={hunkBusy !== null && hunkBusy !== undefined}
+                  disabled={hunkDisabled || (hunkBusy !== null && hunkBusy !== undefined)}
                   onClick={() => onStageHunk(hi)}
                   title={staged ? '仅取消暂存这一块（git apply --cached -R）' : '仅暂存这一块（git apply --cached）'}
                 >

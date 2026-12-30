@@ -11,12 +11,44 @@ import type {
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const WEEKS = 52;
 const LOCAL_CACHE_TTL_MS = 60_000;
+const MAX_CACHE_ENTRIES = 30;
+const GIT_CONCURRENCY = 4;
+const GITHUB_API_CONCURRENCY = 4;
+const STALE_WARNING = '刷新失败，已返回上次缓存数据。';
 
 interface CacheEntry { at: number; value: RepoInsights }
 const cache = new Map<string, CacheEntry>();
+const inFlight = new Map<string, Promise<RepoInsights>>();
+
+function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  const acquire = (): Promise<void> => {
+    if (active < max) { active += 1; return Promise.resolve(); }
+    return new Promise((resolve) => { waiters.push(() => { active += 1; resolve(); }); });
+  };
+  const release = (): void => { active -= 1; const next = waiters.shift(); if (next) next(); };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    await acquire();
+    try { return await task(); } finally { release(); }
+  };
+}
+
+// 同一进程内限制 insights 并发：本地 git 最多 4 个，GitHub API 最多 4 个。
+const gitLimiter = createLimiter(GIT_CONCURRENCY);
+const githubLimiter = createLimiter(GITHUB_API_CONCURRENCY);
+
+function runGitLimited(repo: string, args: string[], opts: Parameters<typeof runGit>[2]): ReturnType<typeof runGit> {
+  return gitLimiter(() => runGit(repo, args, opts));
+}
+
+function githubApi<T>(path: string, opts: { token?: string | null; timeoutMs?: number } = {}) {
+  return githubLimiter(() => apiRequest<T>(path, opts));
+}
 
 export function clearInsightsCache(): void {
   cache.clear();
+  inFlight.clear();
 }
 
 // ---------- small helpers ----------
@@ -73,7 +105,7 @@ export function parseGithubRemote(url: string | null | undefined): GithubRemoteR
 }
 
 async function remoteUrls(repo: string): Promise<{ name: string; url: string }[]> {
-  const r = await runGit(repo, ['remote', '-v'], { silent: true, timeoutMs: 10_000 });
+  const r = await runGitLimited(repo, ['remote', '-v'], { silent: true, timeoutMs: 10_000 });
   if (r.code !== 0) return [];
   const map = new Map<string, string>();
   for (const line of r.stdout.split(/\r?\n/)) {
@@ -182,16 +214,16 @@ async function computeLocalInsights(repo: string, info: RepoInfo): Promise<Local
   };
   if (info.isEmpty || !info.headSha) return empty;
 
-  const [countR, branchR, tagR, shortlogR, treeR, recentR, rootR, lastR, logR] = await Promise.all([
-    runGit(repo, ['rev-list', '--count', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)%00%(objectname:short)%00%(committerdate:iso-strict)%00%(subject)', 'refs/heads'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['for-each-ref', '--sort=-creatordate', '--count=20', '--format=%(refname:short)', 'refs/tags'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['shortlog', '-sne', 'HEAD'], { silent: true, timeoutMs: 20_000 }),
-    runGit(repo, ['ls-tree', '-r', '-l', '-z', 'HEAD'], { silent: true, timeoutMs: 25_000 }),
-    runGit(repo, ['log', '-n', '12', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['rev-list', '--max-parents=0', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['log', '-1', '--format=%aI'], { silent: true, timeoutMs: 15_000 }),
-    runGit(repo, ['log', `--since=${new Date(startOfWeekMs(Date.now(), 1) - (WEEKS - 1) * WEEK_MS).toISOString()}`, '-n', '2000', '--format=%x1e%ct', '--numstat'], { silent: true, timeoutMs: 25_000 }),
+  // 8 个独立 git 调用（受 gitLimiter 限流）；根提交与最近提交时间已并入其它命令，减少 spawn。
+  const [countR, branchR, tagR, shortlogR, treeR, recentR, rootR, logR] = await Promise.all([
+    runGitLimited(repo, ['rev-list', '--count', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
+    runGitLimited(repo, ['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)%00%(objectname:short)%00%(committerdate:iso-strict)%00%(subject)', 'refs/heads'], { silent: true, timeoutMs: 15_000 }),
+    runGitLimited(repo, ['for-each-ref', '--sort=-creatordate', '--count=20', '--format=%(refname:short)', 'refs/tags'], { silent: true, timeoutMs: 15_000 }),
+    runGitLimited(repo, ['shortlog', '-sne', 'HEAD'], { silent: true, timeoutMs: 20_000 }),
+    runGitLimited(repo, ['ls-tree', '-r', '-l', '-z', 'HEAD'], { silent: true, timeoutMs: 25_000 }),
+    runGitLimited(repo, ['log', '-n', '12', '--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s'], { silent: true, timeoutMs: 15_000 }),
+    runGitLimited(repo, ['log', '--max-parents=0', '-n', '1', '--format=%H%x1f%aI', 'HEAD'], { silent: true, timeoutMs: 15_000 }),
+    runGitLimited(repo, ['log', `--since=${new Date(startOfWeekMs(Date.now(), 1) - (WEEKS - 1) * WEEK_MS).toISOString()}`, '-n', '2000', '--format=%x1e%ct', '--numstat'], { silent: true, timeoutMs: 25_000 }),
   ]);
 
   const commits = countR.code === 0 ? Number(countR.stdout.trim()) || 0 : 0;
@@ -263,12 +295,15 @@ async function computeLocalInsights(repo: string, info: RepoInfo): Promise<Local
   }
 
   let firstCommitAt: string | null = null;
-  const rootSha = rootR.code === 0 ? rootR.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] : undefined;
-  if (rootSha) {
-    const showR = await runGit(repo, ['show', '-s', '--format=%aI', rootSha], { silent: true, timeoutMs: 10_000 });
-    if (showR.code === 0) firstCommitAt = showR.stdout.trim() || null;
+  if (rootR.code === 0) {
+    const firstRoot = rootR.stdout.split(/\r?\n/).find((line) => line.trim());
+    if (firstRoot) {
+      const [rootSha, ...dateParts] = firstRoot.split('\x1f');
+      if (rootSha?.trim()) firstCommitAt = dateParts.join('\x1f').trim() || null;
+    }
   }
-  const lastCommitAt = lastR.code === 0 ? lastR.stdout.trim() || null : null;
+  // `log -1 --format=%aI` 与 recentR 第一行的 %aI 等价，不再单独 spawn。
+  const lastCommitAt = recentR.code === 0 ? recentCommits[0]?.date ?? null : null;
   const weeks = logR.code === 0 ? parseLocalWeeklyLog(logR.stdout) : [];
 
   return {
@@ -365,7 +400,7 @@ async function statsArray<T>(path: string, token: string | null): Promise<T[]> {
   // GitHub 统计接口首次请求可能返回 202 空体（后台正在计算），隔几秒多试几次。
   const waits = [1000, 2000, 3000];
   for (let attempt = 0; attempt <= waits.length; attempt += 1) {
-    const res = await apiRequest<unknown>(path, { token, timeoutMs: 15_000 });
+    const res = await githubApi<unknown>(path, { token, timeoutMs: 15_000 });
     if (Array.isArray(res.data) && res.data.length > 0) return res.data as T[];
     if (attempt < waits.length) await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
   }
@@ -412,7 +447,7 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
   const warnings: string[] = [];
   let repoRaw: RawInsightsRepo;
   try {
-    const res = await apiRequest<RawInsightsRepo>(`/repos/${fullName}`, { token, timeoutMs: 15_000 });
+    const res = await githubApi<RawInsightsRepo>(`/repos/${fullName}`, { token, timeoutMs: 15_000 });
     if (!res.data || typeof res.data !== 'object') {
       throw new Error('GitHub 返回了无法识别的仓库信息。');
     }
@@ -433,30 +468,32 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
 
   const [languagesRaw, contributorsRaw, activityRaw, frequencyRaw, releasesRaw, issues] = await Promise.all([
     section('语言统计', async () => {
-      const res = await apiRequest<Record<string, unknown>>(`/repos/${fullName}/languages`, { token, timeoutMs: 15_000 });
+      const res = await githubApi<Record<string, unknown>>(`/repos/${fullName}/languages`, { token, timeoutMs: 15_000 });
       return res.data && typeof res.data === 'object' ? res.data : {};
     }, {} as Record<string, unknown>),
     section('贡献者数据', async () => {
-      const res = await apiRequest<RawContributor[]>(`/repos/${fullName}/contributors?per_page=100&anon=0`, { token, timeoutMs: 15_000 });
+      const res = await githubApi<RawContributor[]>(`/repos/${fullName}/contributors?per_page=100&anon=0`, { token, timeoutMs: 15_000 });
       return Array.isArray(res.data) ? res.data : [];
     }, [] as RawContributor[]),
     section('提交活跃度', () => statsArray<RawActivityWeek>(`/repos/${fullName}/stats/commit_activity`, token), [] as RawActivityWeek[]),
     section('代码增删统计', () => statsArray<unknown>(`/repos/${fullName}/stats/code_frequency`, token), [] as unknown[]),
     section('版本发布', async () => {
-      const res = await apiRequest<RawRelease[]>(`/repos/${fullName}/releases?per_page=10`, { token, timeoutMs: 15_000 });
+      const res = await githubApi<RawRelease[]>(`/repos/${fullName}/releases?per_page=10`, { token, timeoutMs: 15_000 });
       return Array.isArray(res.data) ? res.data : [];
     }, [] as RawRelease[]),
     section<InsightsIssueStats | null>('Issue/PR 统计', async () => {
+      // meta.openIssues（open_issues_count）已含 open PR，与 issues 端点总数一致：有值时省掉一次 issues 请求。
+      const needOpenIssues = !meta.openIssues;
       const [openIssuesRes, openPrsRes, closedIssuesRes, closedPrsRes] = await Promise.all([
-        apiRequest<unknown[]>(`/repos/${fullName}/issues?state=open&per_page=1`, { token, timeoutMs: 15_000 }),
-        apiRequest<unknown[]>(`/repos/${fullName}/pulls?state=open&per_page=1`, { token, timeoutMs: 15_000 }),
-        apiRequest<unknown[]>(`/repos/${fullName}/issues?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
-        apiRequest<unknown[]>(`/repos/${fullName}/pulls?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
+        needOpenIssues ? githubApi<unknown[]>(`/repos/${fullName}/issues?state=open&per_page=1`, { token, timeoutMs: 15_000 }) : Promise.resolve(null),
+        githubApi<unknown[]>(`/repos/${fullName}/pulls?state=open&per_page=1`, { token, timeoutMs: 15_000 }),
+        githubApi<unknown[]>(`/repos/${fullName}/issues?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
+        githubApi<unknown[]>(`/repos/${fullName}/pulls?state=closed&per_page=1`, { token, timeoutMs: 15_000 }),
       ]);
       const openPrs = openPrsRes.total ?? 0;
       const closedPrs = closedPrsRes.total ?? 0;
       // issues 端点会把 PR 也算进去：用总数减去 PR 数。
-      const openAll = meta.openIssues || openIssuesRes.total || 0;
+      const openAll = meta.openIssues || openIssuesRes?.total || 0;
       const closedAll = closedIssuesRes.total ?? 0;
       return {
         openIssues: Math.max(0, openAll - openPrs),
@@ -526,8 +563,7 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
 
 async function buildInsights(repoPath: string): Promise<RepoInsights> {
   const info = await repoInfo(repoPath);
-  const local = await computeLocalInsights(repoPath, info);
-  const remotes = await remoteUrls(repoPath);
+  const [local, remotes] = await Promise.all([computeLocalInsights(repoPath, info), remoteUrls(repoPath)]);
   const ghRemote = pickGithubRemote(remotes);
   let github: GithubInsights | null = null;
   let githubError: string | null = null;
@@ -558,20 +594,60 @@ async function buildInsights(repoPath: string): Promise<RepoInsights> {
   };
 }
 
-/** 仓库全貌数据：本地 git 统计 +（可选）GitHub API 数据；60 秒缓存，fresh 绕过。 */
-export async function getRepoInsights(repoPath: string, opts: { fresh?: boolean } = {}): Promise<RepoInsights> {
+function resolveInsightsTtl(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override >= 0) return override;
+  const env = Number(process.env.GIT_ATLAS_INSIGHTS_TTL_MS);
+  if (Number.isFinite(env) && env > 0) return env;
+  return LOCAL_CACHE_TTL_MS;
+}
+
+function staleFallback(entry: CacheEntry): RepoInsights {
+  const warnings = [...entry.value.warnings.filter((w) => w !== STALE_WARNING), STALE_WARNING];
+  return { ...entry.value, warnings, cached: true, stale: true };
+}
+
+function evictCache(ttlMs: number): void {
+  const now = Date.now();
+  for (const [k, entry] of cache) {
+    if (now - entry.at > ttlMs * 3) cache.delete(k);
+  }
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/** 仓库全貌数据：本地 git 统计 +（可选）GitHub API 数据；默认 60 秒缓存，fresh 绕过；并发请求合并；刷新失败回退旧缓存。 */
+export async function getRepoInsights(repoPath: string, opts: { fresh?: boolean; ttlMs?: number } = {}): Promise<RepoInsights> {
   const key = repoPath.replace(/\\/g, '/').toLowerCase();
+  const ttlMs = resolveInsightsTtl(opts.ttlMs);
   const now = Date.now();
   if (!opts.fresh) {
     const hit = cache.get(key);
-    if (hit && now - hit.at < LOCAL_CACHE_TTL_MS) return { ...hit.value, cached: true };
+    if (hit && now - hit.at < ttlMs) return { ...hit.value, cached: true };
   }
-  const value = await buildInsights(repoPath);
-  cache.set(key, { at: Date.now(), value });
-  if (cache.size > 30) {
-    for (const [k, entry] of cache) {
-      if (Date.now() - entry.at > LOCAL_CACHE_TTL_MS * 3) cache.delete(k);
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const task = (async (): Promise<RepoInsights> => {
+    try {
+      const value = await buildInsights(repoPath);
+      const stale = cache.get(key);
+      // GitHub 仓库 API 整体失败也算刷新失败：有旧缓存时优先返回旧数据并标记 stale。
+      if (value.githubError && stale) return staleFallback(stale);
+      cache.set(key, { at: Date.now(), value });
+      evictCache(ttlMs);
+      return value;
+    } catch (err) {
+      const stale = cache.get(key);
+      if (stale) return staleFallback(stale);
+      throw err;
     }
+  })();
+  inFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlight.get(key) === task) inFlight.delete(key);
   }
-  return value;
 }

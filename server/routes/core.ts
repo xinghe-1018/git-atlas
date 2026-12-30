@@ -10,6 +10,7 @@ import {
 import { getLog, getCommitDetail, getFileDiff, getBlame } from '../git/history.ts';
 import { getJournal, getJournalEntry, clearJournal } from '../git/exec.ts';
 import { getSnapshot } from '../git/session.ts';
+import { withRepoLock } from '../git/save-pipeline.ts';
 import type { JournalEntry, JournalSummaryEntry } from '../../shared/types.ts';
 
 const JOURNAL_SUMMARY_OUTPUT = 200;
@@ -98,7 +99,7 @@ export function registerCoreRoutes(app: express.Express): void {
 
   app.post('/api/worktree/stage', async (req, res) => {
     const repo = await requireRepo(req.body?.repo);
-    res.json(await stagePaths(repo, req.body?.paths));
+    res.json(await withRepoLock(repo, () => stagePaths(repo, req.body?.paths)));
   });
 
   app.post('/api/worktree/unstage', async (req, res) => {
@@ -113,7 +114,7 @@ export function registerCoreRoutes(app: express.Express): void {
 
   app.post('/api/worktree/stage-hunk', async (req, res) => {
     const repo = await requireRepo(req.body?.repo);
-    res.json(await stageHunk(repo, { path: req.body?.path, hunkIndex: req.body?.hunkIndex, staged: req.body?.staged }));
+    res.json(await withRepoLock(repo, () => stageHunk(repo, { path: req.body?.path, hunkIndex: req.body?.hunkIndex, staged: req.body?.staged })));
   });
 
   app.post('/api/worktree/commit', async (req, res) => {

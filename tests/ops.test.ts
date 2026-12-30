@@ -700,6 +700,116 @@ test('submodules: list configured entries', async () => {
   assert.equal(synced.ok, true);
 });
 
+test('conflicts: GBK/GB18030 text is decoded as text (not binary); both keeps both sides', async () => {
+  const repo = initRepo('gbk-conflict');
+  const writeRaw = (rel: string, bytes: number[]) => fs.writeFileSync(path.join(repo, rel), Buffer.from(bytes));
+  // GBK: 中=D6D0 甲=BCD7 乙=D2D2
+  writeRaw('gbk.txt', [0xD6, 0xD0, 0x0A]);
+  gitSync(repo, ['add', '--', 'gbk.txt']);
+  gitSync(repo, ['commit', '-m', 'gbk base']);
+  await ops.createBranch(repo, { name: 'side', checkout: true });
+  writeRaw('gbk.txt', [0xD6, 0xD0, 0xD2, 0xD2, 0x0A]);
+  gitSync(repo, ['add', '--', 'gbk.txt']);
+  gitSync(repo, ['commit', '-m', 'gbk theirs']);
+  await ops.checkoutBranch(repo, { name: 'main' });
+  writeRaw('gbk.txt', [0xD6, 0xD0, 0xBC, 0xD7, 0x0A]);
+  gitSync(repo, ['add', '--', 'gbk.txt']);
+  gitSync(repo, ['commit', '-m', 'gbk ours']);
+  await ops.checkoutBranch(repo, { name: 'side' });
+  const merged = await ops.mergeBranch(repo, { branch: 'main' });
+  assert.equal(merged.conflicted, true);
+  const cf = await ops.conflictFile(repo, 'gbk.txt');
+  assert.equal(cf.binary, false);
+  assert.equal(cf.base, '中\n');
+  assert.equal(cf.ours, '中乙\n');
+  assert.equal(cf.theirs, '中甲\n');
+  assert.ok(cf.worktree && cf.worktree.includes('中乙') && cf.worktree.includes('中甲'));
+  const both = await ops.resolveConflict(repo, { path: 'gbk.txt', strategy: 'both' });
+  assert.equal(both.ok, true);
+  // resolveConflict writes the decoded text back as UTF-8.
+  const mergedText = fs.readFileSync(path.join(repo, 'gbk.txt'), 'utf8');
+  assert.ok(mergedText.includes('中乙'), mergedText);
+  assert.ok(mergedText.includes('中甲'), mergedText);
+  await ops.controlOperation(repo, 'abort');
+});
+
+function gb18030Decode(buf: Buffer): string {
+  return new TextDecoder('gb18030').decode(buf);
+}
+
+test('conflicts: binary file with NUL bytes is still reported binary', async () => {
+  const repo = initRepo('nul-conflict');
+  writeRepoFile(repo, 'bin.dat', 'a\0b\n');
+  gitSync(repo, ['add', '--', 'bin.dat']);
+  gitSync(repo, ['commit', '-m', 'base bin']);
+  await ops.createBranch(repo, { name: 'side', checkout: true });
+  fs.writeFileSync(path.join(repo, 'bin.dat'), Buffer.from([0, 1, 2, 0]));
+  gitSync(repo, ['add', '--', 'bin.dat']);
+  gitSync(repo, ['commit', '-m', 'side bin']);
+  await ops.checkoutBranch(repo, { name: 'main' });
+  fs.writeFileSync(path.join(repo, 'bin.dat'), Buffer.from([0, 3, 4, 0]));
+  gitSync(repo, ['add', '--', 'bin.dat']);
+  gitSync(repo, ['commit', '-m', 'main bin']);
+  const merged = await ops.mergeBranch(repo, { branch: 'side' });
+  assert.equal(merged.conflicted, true);
+  const cf = await ops.conflictFile(repo, 'bin.dat');
+  assert.equal(cf.binary, true);
+  assert.equal(cf.ours, null);
+  await ops.controlOperation(repo, 'abort');
+});
+
+test('clean: preview includes ignored files when includeIgnored; execution matches preview', async () => {
+  const repo = initRepo('clean-ignored');
+  commitFile(repo, '.gitignore', 'ignored.txt\n', 'add gitignore');
+  writeRepoFile(repo, 'ignored.txt', 'secret ignored\n');
+  writeRepoFile(repo, 'keep.txt', 'untracked\n');
+  const normal = await ops.cleanPreview(repo, false);
+  assert.deepEqual(normal.files.sort(), ['keep.txt']);
+  assert.equal(normal.files.includes('ignored.txt'), false);
+  const withIgnored = await ops.cleanPreview(repo, true);
+  assert.deepEqual(withIgnored.files.sort(), ['ignored.txt', 'keep.txt']);
+  await assert.rejects(() => ops.cleanUntracked(repo, { includeIgnored: false, paths: ['ignored.txt'] }), /不在可清理/);
+  assert.ok(fs.existsSync(path.join(repo, 'ignored.txt')));
+  const cleaned = await ops.cleanUntracked(repo, { includeIgnored: true, paths: ['ignored.txt'] });
+  assert.equal(cleaned.ok, true);
+  assert.equal(fs.existsSync(path.join(repo, 'ignored.txt')), false);
+  assert.ok(fs.existsSync(path.join(repo, 'keep.txt')));
+});
+
+test('interactive rebase: reword message survives a conflict and continue', async () => {
+  const repo = initRepo('irebase-conflict');
+  commitFile(repo, 'shared.txt', 'base\n', 'base');
+  const baseBranch = gitSync(repo, ['rev-parse', 'HEAD']).trim();
+  await ops.createBranch(repo, { name: 'feat', checkout: true });
+  const c1 = commitFile(repo, 'shared.txt', 'feature-1\n', 'one');
+  const c2 = commitFile(repo, 'other.txt', 'feature-2\n', 'two');
+  await ops.checkoutBranch(repo, { name: 'main' });
+  commitFile(repo, 'shared.txt', 'main-1\n', 'main change');
+  // Rebase feat onto main's tip; c1..c2 are the commits in main..feat and c1 conflicts.
+  const ontoMain = gitSync(repo, ['rev-parse', 'HEAD']).trim();
+  await ops.checkoutBranch(repo, { name: 'feat' });
+  const started = await ops.rebaseInteractive(repo, {
+    base: ontoMain,
+    steps: [
+      { action: 'pick', sha: c1 },
+      { action: 'reword', sha: c2, message: 'TWO REWORDED' },
+    ],
+  });
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.equal(started.conflicted, true);
+  const conflicts = await ops.listConflicts(repo);
+  assert.equal(conflicts.operation?.type, 'rebase');
+  assert.deepEqual(conflicts.files.map((f) => f.path), ['shared.txt']);
+  const resolved = await ops.resolveConflict(repo, { path: 'shared.txt', strategy: 'content', content: 'resolved\n' });
+  assert.equal(resolved.ok, true);
+  const continued = await ops.controlOperation(repo, 'continue');
+  assert.equal(continued.ok, true, JSON.stringify(continued));
+  assert.equal((await ops.listConflicts(repo)).operation, null);
+  assert.deepEqual(subjects(repo), ['base', 'main change', 'one', 'TWO REWORDED']);
+  assert.equal(readRepoFile(repo, 'shared.txt'), 'resolved\n');
+  assert.equal(readRepoFile(repo, 'other.txt'), 'feature-2\n');
+});
+
 test('routes: registerOpsRoutes exposes ops endpoints and validates input', async () => {
   const repo = initRepo('routes');
   commitFile(repo, 'a.txt', 'a\n', 'base');

@@ -2,6 +2,9 @@ import { git, runGit } from './exec.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { requireString, safeRef } from './repo.ts';
 import { normalizeRelPath } from './worktree.ts';
+import { normPath } from './repo-paths.ts';
+import { cachedLoad, cacheKey } from './read-cache.ts';
+import { repoStateSignature } from './session.ts';
 import type { BlameLine, CommitDetail, CommitFile, CommitSummary, LogResult, RefLabel } from '../../shared/types.ts';
 
 const FIELD = '\x00';
@@ -66,6 +69,12 @@ function parseLogRecords(stdout: string): CommitSummary[] {
 export interface LogArgs { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string; follow?: boolean }
 
 export async function getLog(repo: string, q: LogArgs): Promise<LogResult> {
+  // 读缓存：key = 仓库引用状态签名 + 查询参数；写入/外部 git 改引用后签名变化自动 miss。
+  const key = cacheKey(['log', normPath(repo), repoStateSignature(repo), q]);
+  return cachedLoad(key, () => getLogUncached(repo, q));
+}
+
+async function getLogUncached(repo: string, q: LogArgs): Promise<LogResult> {
   const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 1000);
   const skip = Math.max(Number(q.skip) || 0, 0);
   const args: string[] = ['log', '--date-order', '--no-color', '--decorate=full', `--max-count=${limit + 1}`, `--skip=${skip}`, LOG_FORMAT];
@@ -134,12 +143,15 @@ function parseCommitMetaRecord(rec: string): CommitMeta {
 }
 
 async function getCommitMeta(repo: string, sha: string): Promise<CommitMeta> {
-  const r = await runGit(repo, ['show', '-s', '--no-color', '--decorate=full', DETAIL_FORMAT, sha]);
-  if (r.code !== 0) {
-    throw new HttpError(422, firstLine(r.stderr) || '读取提交失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
-  }
-  const rec = r.stdout.split(RECORD)[0].replace(/^\r?\n/, '');
-  return parseCommitMetaRecord(rec);
+  const key = cacheKey(['meta', normPath(repo), repoStateSignature(repo), sha]);
+  return cachedLoad(key, async () => {
+    const r = await runGit(repo, ['show', '-s', '--no-color', '--decorate=full', DETAIL_FORMAT, sha]);
+    if (r.code !== 0) {
+      throw new HttpError(422, firstLine(r.stderr) || '读取提交失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+    }
+    const rec = r.stdout.split(RECORD)[0].replace(/^\r?\n/, '');
+    return parseCommitMetaRecord(rec);
+  });
 }
 
 interface NameStatusEntry { status: CommitFile['status']; path: string; origPath?: string }
@@ -197,79 +209,91 @@ function parseNumstatTokens(tokens: string[]): Map<string, { additions: number; 
 
 export async function getCommitDetail(repo: string, rawSha: string, opts: { patch?: boolean } = {}): Promise<CommitDetail> {
   const sha = safeRef(rawSha, 'sha');
-  // 一次 git 进程同时取提交元信息 + 文件清单 + 增删行（--raw --numstat -z）。
-  // -m --first-parent：合并提交按第一父提交比较，与之前 diff-tree parent1..sha 的语义一致；
-  // 不加 -m 时 git show 对合并提交会省略 --raw 行。
-  const showArgs = [
-    'show', '--no-color', '--no-ext-diff', '-M', '--root', '-m', '--first-parent',
-    '--raw', '--numstat', '-z', '--decorate=full', DETAIL_FORMAT, sha,
-  ];
-  const r = await runGit(repo, showArgs);
-  if (r.code !== 0) {
-    throw new HttpError(422, firstLine(r.stderr) || '读取提交失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
-  }
-  const sep = r.stdout.indexOf(RECORD);
-  if (sep < 0) throw new HttpError(422, '解析提交详情失败');
-  const meta = parseCommitMetaRecord(r.stdout.slice(0, sep).replace(/^\r?\n/, ''));
-  // 记录分隔符之后在 -z 模式下紧跟 NUL（可能带换行），随后是 --raw tokens，再接 --numstat tokens。
-  const rest = r.stdout.slice(sep + 1).replace(/^[\0\r\n]+/, '');
-  const tokens = rest.split('\0');
-  const { entries, next } = parseRawTokens(tokens, 0);
-  const nums = parseNumstatTokens(tokens.slice(next));
-  const files: CommitFile[] = entries.map((e) => {
-    const n = nums.get(e.path);
-    return {
-      path: e.path,
-      origPath: e.origPath,
-      status: e.status,
-      additions: n?.additions ?? 0,
-      deletions: n?.deletions ?? 0,
-      binary: n?.binary ?? false,
+  const key = cacheKey(['detail', normPath(repo), repoStateSignature(repo), sha, Boolean(opts.patch)]);
+  return cachedLoad(key, async () => {
+    // 一次 git 进程同时取提交元信息 + 文件清单 + 增删行（--raw --numstat -z）。
+    // -m --first-parent：合并提交按第一父提交比较，与之前 diff-tree parent1..sha 的语义一致；
+    // 不加 -m 时 git show 对合并提交会省略 --raw 行。
+    const showArgs = [
+      'show', '--no-color', '--no-ext-diff', '-M', '--root', '-m', '--first-parent',
+      '--raw', '--numstat', '-z', '--decorate=full', DETAIL_FORMAT, sha,
+    ];
+    const r = await runGit(repo, showArgs);
+    if (r.code !== 0) {
+      throw new HttpError(422, firstLine(r.stderr) || '读取提交失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+    }
+    const sep = r.stdout.indexOf(RECORD);
+    if (sep < 0) throw new HttpError(422, '解析提交详情失败');
+    const meta = parseCommitMetaRecord(r.stdout.slice(0, sep).replace(/^\r?\n/, ''));
+    // 记录分隔符之后在 -z 模式下紧跟 NUL（可能带换行），随后是 --raw tokens，再接 --numstat tokens。
+    const rest = r.stdout.slice(sep + 1).replace(/^[\0\r\n]+/, '');
+    const tokens = rest.split('\0');
+    const { entries, next } = parseRawTokens(tokens, 0);
+    const nums = parseNumstatTokens(tokens.slice(next));
+    const files: CommitFile[] = entries.map((e) => {
+      const n = nums.get(e.path);
+      return {
+        path: e.path,
+        origPath: e.origPath,
+        status: e.status,
+        additions: n?.additions ?? 0,
+        deletions: n?.deletions ?? 0,
+        binary: n?.binary ?? false,
+      };
+    });
+    let patchOut: string | null = null;
+    if (opts.patch) {
+      const base = diffTreeBaseArgs(meta.sha, meta.parents);
+      const patchRes = await runGit(repo, ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff', '--patch', ...base]);
+      patchOut = patchRes.code === 0 ? patchRes.stdout : '';
+    }
+    const result: CommitDetail = {
+      ...meta,
+      body: meta.body,
+      stats: {
+        filesChanged: files.length,
+        insertions: files.reduce((s, f) => s + f.additions, 0),
+        deletions: files.reduce((s, f) => s + f.deletions, 0),
+      },
+      files,
     };
+    if (patchOut !== null) result.diff = patchOut;
+    return result;
   });
-  let patchOut: string | null = null;
-  if (opts.patch) {
-    const base = diffTreeBaseArgs(meta.sha, meta.parents);
-    const patchRes = await runGit(repo, ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff', '--patch', ...base]);
-    patchOut = patchRes.code === 0 ? patchRes.stdout : '';
-  }
-  const result: CommitDetail = {
-    ...meta,
-    body: meta.body,
-    stats: {
-      filesChanged: files.length,
-      insertions: files.reduce((s, f) => s + f.additions, 0),
-      deletions: files.reduce((s, f) => s + f.deletions, 0),
-    },
-    files,
-  };
-  if (patchOut !== null) result.diff = patchOut;
-  return result;
 }
+
 
 export async function getFileDiff(repo: string, rawSha: string, rawPath: string): Promise<{ path: string; unified: string; binary: boolean }> {
   const sha = safeRef(rawSha, 'sha');
   const rel = normalizeRelPath(requireString(rawPath, 'path'));
-  const meta = await getCommitMeta(repo, sha);
-  const base = diffTreeBaseArgs(meta.sha, meta.parents);
-  const r = await runGit(repo, ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff', '--patch', ...base, '--', rel]);
-  if (r.code !== 0) {
-    throw new HttpError(422, firstLine(r.stderr) || '读取文件 diff 失败', { detail: r.stderr.trim(), command: r.command });
-  }
-  const binary = /^Binary files |GIT binary patch/m.test(r.stdout);
-  return { path: rel, unified: r.stdout, binary };
+  const key = cacheKey(['file-diff', normPath(repo), sha, rel]);
+  return cachedLoad(key, async () => {
+    const meta = await getCommitMeta(repo, sha);
+    const base = diffTreeBaseArgs(meta.sha, meta.parents);
+    const r = await runGit(repo, ['diff-tree', '-r', '--no-commit-id', '-M', '--no-color', '--no-ext-diff', '--patch', ...base, '--', rel]);
+    if (r.code !== 0) {
+      throw new HttpError(422, firstLine(r.stderr) || '读取文件 diff 失败', { detail: r.stderr.trim(), command: r.command });
+    }
+    const binary = /^Binary files |GIT binary patch/m.test(r.stdout);
+    // 提交内容不可变（按 sha 缓存）；路径校验已在上方完成。
+    return { path: rel, unified: r.stdout, binary };
+  });
 }
 
 export async function getBlame(repo: string, rawPath: string, rawRev?: string): Promise<{ lines: BlameLine[] }> {
   const rel = normalizeRelPath(requireString(rawPath, 'path'));
+  const revKey = rawRev && rawRev.trim() ? safeRef(rawRev, 'rev') : 'HEAD';
+  const key = cacheKey(['blame', normPath(repo), repoStateSignature(repo), rel, revKey]);
+  return cachedLoad(key, async () => {
   const args = ['blame', '--line-porcelain'];
-  if (rawRev && rawRev.trim()) args.push(safeRef(rawRev, 'rev'));
+  if (rawRev && rawRev.trim()) args.push(revKey);
   args.push('--', rel);
   const r = await runGit(repo, args);
   if (r.code !== 0) {
     throw new HttpError(422, firstLine(r.stderr) || '读取 blame 失败', { detail: r.stderr.trim(), command: r.command });
   }
   return { lines: parseBlame(r.stdout) };
+  });
 }
 
 export function parseBlame(out: string): BlameLine[] {

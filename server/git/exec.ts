@@ -10,12 +10,61 @@ const MAX_JOURNAL = 500;
 const journal: JournalEntry[] = [];
 let journalSeq = 0;
 
+// 单条 git 命令的输出上限（默认 16MB）与并发上限（默认 8），防止失控进程吃光内存。
+const MAX_OUTPUT_BYTES = Math.max(64 * 1024, Number(process.env.GIT_ATLAS_MAX_GIT_OUTPUT_BYTES) || 16 * 1024 * 1024);
+const MAX_CONCURRENCY = Math.max(1, Number(process.env.GIT_ATLAS_MAX_GIT_CONCURRENCY) || 8);
+let activeGit = 0;
+const gitWaiters: Array<() => void> = [];
+
+function acquireGitSlot(): Promise<() => void> {
+  return new Promise((resolve) => {
+    const grant = () => {
+      activeGit += 1;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        activeGit = Math.max(0, activeGit - 1);
+        const next = gitWaiters.shift();
+        if (next) next();
+      });
+    };
+    if (activeGit < MAX_CONCURRENCY) grant();
+    else gitWaiters.push(grant);
+  });
+}
+
+/** 脱敏：URL userinfo 与常见令牌形态，用于日志与错误输出。 */
+export function redactSecrets(input: string): string {
+  if (!input) return input;
+  return input
+    .replace(/(https?:\/\/)([^\s/@]+)@/gi, '$1***@')
+    .replace(/AUTHORIZATION:\s*basic\s+[A-Za-z0-9+/=]+/gi, 'AUTHORIZATION: basic ***')
+    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '***');
+}
+
+function killTree(child: ReturnType<typeof spawn>, pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => { /* ignore */ });
+    } catch { /* ignore */ }
+  } else {
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
+  }
+  try { child.kill('SIGKILL'); } catch { /* ignore */ }
+}
+
 export interface GitResult {
   stdout: string;
   stderr: string;
   code: number;
   command: string;
   durationMs: number;
+  outputTruncated?: boolean;
+  /** 原始 stdout 字节（opts.rawStdout=true 时提供；用于非 UTF-8 文本如 GBK 的冲突内容）。 */
+  stdoutBuffer?: Buffer;
 }
 
 export interface GitRunOptions {
@@ -24,6 +73,8 @@ export interface GitRunOptions {
   input?: string;
   /** true 时不写入 journal（轮询类只读调用可用） */
   silent?: boolean;
+  /** true 时在结果里附带未解码的 stdoutBuffer（默认仍提供 UTF-8 字符串）。 */
+  rawStdout?: boolean;
 }
 
 export function quoteArg(arg: string): string {
@@ -112,11 +163,18 @@ export async function runGit(repo: string, args: string[], opts: GitRunOptions =
     GIT_OPTIONAL_LOCKS: '0',
     LC_ALL: 'C',
     LANG: 'C',
-    ...(opts.env || {}),
   };
-  // avoid inherited editor / pager overrides from the user's shell
-  delete env.EDITOR;
-  delete env.VISUAL;
+  // 清掉从用户 shell / 宿主继承的配置注入与令牌（钩子子进程会继承 env，不能让它拿到凭据）。
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(key)) delete env[key];
+  }
+  for (const key of ['GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_PAT', 'GH_ENTERPRISE_TOKEN', 'GIT_ASKPASS', 'SSH_ASKPASS', 'EDITOR', 'VISUAL']) {
+    delete env[key];
+  }
+  Object.assign(env, opts.env || {});
+  // 只在命令带 pathspec（`--`）时启用手面字面量匹配，防止用户路径被当通配符。
+  // 不能全局设置：git stash push -u 内部会复用路径列表，GIT_LITERAL_PATHSPECS=1 时未跟踪文件不会被清走。
+  if (args.includes('--') && env.GIT_LITERAL_PATHSPECS === undefined) env.GIT_LITERAL_PATHSPECS = '1';
   // 从 Git Bash / MSYS 等 shell 启动时，TMPDIR/TMP/TEMP 常是 POSIX 路径 `/tmp`；
   // 原生 Windows git 不认这个路径，提交时会报 `could not create temporary file`。
   // 只在这种值不是本机有效目录时回退到系统临时目录。
@@ -127,67 +185,124 @@ export async function runGit(repo: string, args: string[], opts: GitRunOptions =
     }
   }
 
+  const release = await acquireGitSlot();
   return new Promise<GitResult>((resolve) => {
-    const child = spawn('git', fullArgs, { cwd: repo, env, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill(); } catch { /* ignore */ }
-    }, timeoutMs);
-
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d: string) => { stdout += d; });
-    child.stderr.on('data', (d: string) => { stderr += d; });
-
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const durationMs = Date.now() - started;
-      const command = formatCommand(args);
-      const mutating = isMutating(args);
-      if (mutating) bumpRepoVersion(repo);
+    const command = redactSecrets(formatCommand(args));
+    const mutating = isMutating(args);
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('git', fullArgs, { cwd: repo, env, windowsHide: true, detached: process.platform !== 'win32' });
+    } catch (err) {
+      release();
+      const message = redactSecrets(String((err as Error)?.message || err));
       const entry: JournalEntry = {
         id: ++journalSeq, time: new Date().toISOString(), repo, command,
-        mutating, exitCode: 127, durationMs, stdout: '', stderr: String(err.message || err),
+        mutating, exitCode: 127, durationMs: Date.now() - started, stdout: '', stderr: message,
       };
       if (!opts.silent) pushJournal(entry);
-      resolve({ stdout: '', stderr: String(err.message || err), code: 127, command, durationMs });
-    });
+      resolve({ stdout: '', stderr: message, code: 127, command, durationMs: Date.now() - started });
+      return;
+    }
 
-    child.on('close', (code) => {
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outLen = 0;
+    let errLen = 0;
+    let truncated = false;
+    let timedOut = false;
+    let settled = false;
+    let fallback: NodeJS.Timeout | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let spawnError: string | undefined;
+    let blockedOutput = false;
+
+    const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      if (fallback) clearTimeout(fallback);
+      release();
       const durationMs = Date.now() - started;
-      let finalErr = stderr;
+      const outBuffer = Buffer.concat(outChunks);
+      let stdout = outBuffer.toString('utf8');
+      let finalErr = Buffer.concat(errChunks).toString('utf8');
       if (timedOut) finalErr += (finalErr ? '\n' : '') + `操作超时（${Math.round(timeoutMs / 1000)}s）`;
-      const command = formatCommand(args);
+      if (truncated) finalErr += (finalErr ? '\n' : '') + `输出超过上限（${Math.round(MAX_OUTPUT_BYTES / 1024)} KB），已终止`;
+      if (spawnError) finalErr = spawnError;
       const exitCode = timedOut ? 124 : (code ?? 1);
-      const mutating = isMutating(args);
       if (mutating) bumpRepoVersion(repo);
+      const safeErr = redactSecrets(finalErr);
+      const safeOut = opts.silent ? stdout : redactSecrets(stdout);
       if (!opts.silent) {
-        const clipped = stdout.length > 20000 || finalErr.length > 20000;
+        const clipped = stdout.length > 20000 || safeErr.length > 20000;
         pushJournal({
           id: ++journalSeq, time: new Date().toISOString(), repo, command,
           mutating, exitCode, durationMs,
-          stdout: stdout.length > 20000 ? stdout.slice(0, 20000) + '\n…(截断)' : stdout,
-          stderr: finalErr.length > 20000 ? finalErr.slice(0, 20000) + '\n…(截断)' : finalErr,
-          ...(clipped ? { outputTruncated: true } : {}),
+          stdout: safeOut.length > 20000 ? safeOut.slice(0, 20000) + '\n…(截断)' : safeOut,
+          stderr: safeErr.length > 20000 ? safeErr.slice(0, 20000) + '\n…(截断)' : safeErr,
+          ...(clipped || truncated || blockedOutput ? { outputTruncated: true } : {}),
         });
       }
-      resolve({ stdout, stderr: finalErr, code: exitCode, command, durationMs });
+      const result: GitResult = { stdout, stderr: safeErr, code: exitCode, command, durationMs };
+      if (truncated) result.outputTruncated = true;
+      if (opts.rawStdout) result.stdoutBuffer = outBuffer;
+      resolve(result);
+    };
+
+    const armFallback = () => {
+      if (fallback) return;
+      // 孙进程可能继承管道导致 close 迟迟不来：兜底在 1.5s 后返回已收集输出。
+      fallback = setTimeout(() => {
+        try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* ignore */ }
+        finish(null);
+      }, 1500);
+      fallback.unref?.();
+    };
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child, child.pid);
+      armFallback();
+    }, timeoutMs);
+    timer.unref?.();
+
+    const collect = (chunk: Buffer, isOut: boolean) => {
+      if (settled) return;
+      const len = isOut ? outLen : errLen;
+      const remain = MAX_OUTPUT_BYTES - len;
+      if (truncated || remain <= 0) {
+        blockedOutput = true;
+        return;
+      }
+      if (chunk.length <= remain) {
+        (isOut ? outChunks : errChunks).push(chunk);
+        if (isOut) outLen += chunk.length; else errLen += chunk.length;
+        return;
+      }
+      (isOut ? outChunks : errChunks).push(chunk.subarray(0, remain));
+      if (isOut) outLen += remain; else errLen += remain;
+      truncated = true;
+      blockedOutput = true;
+      killTree(child, child.pid);
+      armFallback();
+    };
+
+    child.stdout?.on('data', (d: Buffer | string) => collect(Buffer.isBuffer(d) ? d : Buffer.from(d), true));
+    child.stderr?.on('data', (d: Buffer | string) => collect(Buffer.isBuffer(d) ? d : Buffer.from(d), false));
+
+    child.on('error', (err) => {
+      spawnError = redactSecrets(String((err as Error)?.message || err));
+      finish(127);
     });
 
-    if (opts.input !== undefined) {
-      child.stdin.write(opts.input);
-    }
-    child.stdin.end();
+    child.on('close', (code) => { finish(code); });
+
+    // 子进程可能提前退出，stdin 写入/EPIPE 不能变成未捕获异常。
+    child.stdin?.on('error', () => { /* ignore EPIPE */ });
+    try {
+      if (opts.input !== undefined) child.stdin?.write(opts.input);
+      child.stdin?.end();
+    } catch { /* ignore */ }
   });
 }
 

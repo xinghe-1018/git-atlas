@@ -77,6 +77,16 @@ function stateSignature(paths: RepoPaths): string {
   return parts.join('|');
 }
 
+/** 供只读缓存做 key：仓库引用状态签名（不含工作树内容）。 */
+export function repoStateSignature(repo: string): string {
+  try {
+    const p = resolveRepoPaths(repo);
+    return p ? stateSignature(p) : 'unresolved';
+  } catch {
+    return 'unresolved';
+  }
+}
+
 async function resolveSession(repo: string): Promise<Session> {
   const p = normPath(repo);
   const key = normKey(p);
