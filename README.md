@@ -1,5 +1,7 @@
 # GitAtlas · 可视化 Git 工作台
 
+[![npm version](https://img.shields.io/npm/v/@xinghe-1018/git-atlas.svg)](https://www.npmjs.com/package/@xinghe-1018/git-atlas)
+
 > 把 Git 的日常流程变成看得见、点得动的图形界面：提交图、工作区暂存、分支 / 远程 / 标签 / 储藏、三方冲突解决、交互式变基，以及 worktree、子模块、bisect、reflog 等高级工具。
 
 ![极简模式工作台：状态、单行保存与版本时间线](docs/screenshots/workbench.png)
@@ -33,7 +35,25 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 
 ## 快速开始
 
-环境要求：Node.js ≥ 20、pnpm、系统可用的 `git`（2.28+ 建议，部分功能依赖较新的 `git worktree` / `git rebase --autostash` 等）；Windows / macOS / Linux 均可。
+环境要求：Node.js ≥ 22、系统可用的 `git`（2.28+ 建议，部分功能依赖较新的 `git worktree` / `git rebase --autostash` 等）；Windows / macOS / Linux 均可。
+
+### 通过 npm 运行（无需克隆仓库）
+
+```bash
+npx @xinghe-1018/git-atlas
+# 打开 http://127.0.0.1:3210（默认自动打开浏览器）
+
+# 常用选项
+npx @xinghe-1018/git-atlas --port 3456      # 指定端口
+npx @xinghe-1018/git-atlas --no-open        # 不自动打开浏览器
+npx @xinghe-1018/git-atlas --help           # 查看用法
+```
+
+也可以全局安装：`npm install -g @xinghe-1018/git-atlas`，之后直接运行 `git-atlas`。包内已包含构建好的前端与后端源码，运行时只需要系统 `git` 与 Node.js ≥ 22。
+
+### 从源码运行
+
+环境要求：Node.js ≥ 22、pnpm、系统可用的 `git`（2.28+ 建议）；Windows / macOS / Linux 均可。
 
 ```bash
 # 安装依赖

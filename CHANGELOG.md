@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- npm 包与命令行入口：`npx @xinghe-1018/git-atlas`（或全局安装后运行 `git-atlas`）即可启动本地工作台并自动打开浏览器；支持 `--port` / `--no-open` / `--help` / `--version`，包内包含构建后的前端与后端源码，依赖系统 `git`。
 - 动作注册表与统一写内核：`shared/actions.ts` 定义 47+ 动作元数据（id / 区域 / 风险 / 是否可撤销 / 参数），`POST /api/actions/:id` 经 `runAction` 统一加锁执行，旧 POST 写路由委托同一实现；支持 `expectedHead` / `expectedBranch` / `expectedVersion` 前置校验（不匹配 409 `STALE_STATE`）与 `clientRequestId` 幂等回放；`GET /api/actions` 供命令面板使用。
 - 操作记录与撤销：`GET /api/oplog`、`POST /api/oplog/undo`、`DELETE /api/oplog` 与 `undo-last` 动作；JSONL 持久化、参数/输出脱敏；破坏性动作执行前保存 WIP 救援快照；15+ 动作撤销矩阵（暂存/丢弃/清理/保存/提交/分支新建切换改名删除/标签/合并/拣选/还原/变基/拉取/重置/储藏/工作树/二分）；已推送保存等明确 `NOT_UNDOABLE`。新增 `tests/actions.test.ts`。
 - 游标分页提交历史：`GET /api/history/log` 支持 `before=<sha>` 并返回 `nextCursor`（无重漏翻页）；全量 log 索引（按仓库状态签名缓存）让无 ref 的 search / author / path 查询 0 次 git spawn，并同时检索提交正文；`--follow` 文件历史保留。

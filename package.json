@@ -1,8 +1,41 @@
 {
-  "name": "git-atlas",
+  "name": "@xinghe-1018/git-atlas",
   "version": "1.0.0",
   "description": "GitAtlas — 可视化的 Git 工作台：把绝大多数 git 操作变成可看、可点、可追溯的流程",
-  "private": true,
+  "bin": {
+    "git-atlas": "bin/git-atlas.mjs"
+  },
+  "files": [
+    "bin",
+    "dist/web",
+    "server",
+    "shared",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "git",
+    "git-gui",
+    "git-workflow",
+    "visualization",
+    "developer-tools",
+    "workbench"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xinghe-1018/git-atlas.git"
+  },
+  "homepage": "https://github.com/xinghe-1018/git-atlas#readme",
+  "bugs": {
+    "url": "https://github.com/xinghe-1018/git-atlas/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
@@ -10,7 +43,9 @@
     "dev:server": "tsx watch --clear-screen=false server/index.ts",
     "dev:web": "vite",
     "build": "vite build",
+    "prepack": "npm run build",
     "start": "node --import tsx server/index.ts",
+    "cli": "node bin/git-atlas.mjs",
     "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "verify": "npm run typecheck && npm run build && npm test",
