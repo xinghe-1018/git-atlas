@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowLeft, CircleDot, ExternalLink, Eye, FileCode2, GitBranch, GitCommitHorizontal, GitFork,
   GitPullRequest, Globe, HardDrive, Loader2, Lock, RefreshCw, Scale, Star, Tag, Users,
 } from 'lucide-react';
 import type { InsightsLanguage, InsightsWeek, RepoInsights } from '@shared/types';
 import { api } from '../api';
+import { buildQueryKey } from '../lib/query';
+import { useQuery } from '../lib/useQuery';
 import { fmtDate, relTime, shortSha } from '../lib/format';
 import { plainError, type PlainError } from './simple/shared';
 
@@ -231,38 +233,29 @@ function SplitBar({ open, closed, openLabel, closedLabel }: { open: number; clos
 }
 
 export function InsightsView({ repo, revision, onBack }: { repo: string; revision?: number; onBack?: () => void }) {
-  const [data, setData] = useState<RepoInsights | null>(null);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<PlainError | null>(null);
-  const hasDataRef = useRef(false);
-  const reqRef = useRef(0);
+  // Cached + background-revalidated; `fresh` bypasses the backend GitHub cache on explicit refresh.
+  const freshRef = useRef(false);
+  const query = useQuery<RepoInsights>(
+    buildQueryKey({ repo, kind: 'insights' }),
+    (signal) => api.githubInsights(repo, freshRef.current, signal),
+    { staleTime: 60_000, refreshToken: revision },
+  );
+  const data = query.data ?? null;
+  const loading = query.loading;
+  const error: PlainError | null = query.error ? plainError(query.error, '没能读取项目数据，请稍后再试。') : null;
 
-  const load = useCallback(async (fresh: boolean) => {
-    const id = ++reqRef.current;
-    if (fresh) setRefreshing(true);
-    else if (!hasDataRef.current) setLoading(true);
-    setError(null);
+  const load = async (fresh: boolean) => {
+    if (!fresh) { await query.reload(); return; }
+    setRefreshing(true);
+    freshRef.current = true;
     try {
-      const res = await api.githubInsights(repo, fresh);
-      if (reqRef.current !== id) return;
-      hasDataRef.current = true;
-      setData(res);
-    } catch (err) {
-      if (reqRef.current !== id) return;
-      setError(plainError(err, '没能读取项目数据，请稍后再试。'));
+      await query.reload();
     } finally {
-      if (reqRef.current === id) {
-        setLoading(false);
-        setRefreshing(false);
-      }
+      freshRef.current = false;
+      setRefreshing(false);
     }
-  }, [repo]);
-
-  useEffect(() => {
-    void load(false);
-    return () => { reqRef.current += 1; };
-  }, [load, revision]);
+  };
 
   const github = data?.github ?? null;
   const meta = github?.meta ?? null;

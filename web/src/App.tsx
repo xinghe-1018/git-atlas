@@ -11,8 +11,11 @@ import { ConfirmProvider } from './components/Confirm';
 import { Collapse, Spinner } from './components/ui';
 import { RepoModal } from './components/RepoModal';
 import { QuickSwitcher } from './components/QuickSwitcher';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { relTime } from './lib/format';
 import { withViewTransition } from './lib/motion';
+import { queryClient } from './lib/query';
+import { formatHash, parseHash, readLocationRoute, type AppRoute } from './lib/route';
 import type { ViewKey } from './view-types';
 import Welcome from './views/Welcome';
 import { SimpleWelcome } from './views/simple/SimpleWelcome';
@@ -63,12 +66,20 @@ function getInitialMode(): 'simple' | 'pro' {
 
 function Shell() {
   const toast = useToast();
+  // Hash route is read once for boot; state mutations sync back via history.pushState/replaceState.
+  const bootRouteRef = useRef<AppRoute | null | undefined>(undefined);
+  if (bootRouteRef.current === undefined) bootRouteRef.current = readLocationRoute();
+  const bootRoute = bootRouteRef.current ?? null;
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [repo, setRepo] = useState<string | null>(null);
   const [info, setInfo] = useState<RepoInfo | null>(null);
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
-  const [view, setView] = useState<ViewKey>('history');
+  const [view, setView] = useState<ViewKey>(() => bootRoute?.view ?? 'history');
+  const [routeQuery, setRouteQuery] = useState<{ ref: string | null; path: string | null }>(() => ({
+    ref: bootRoute?.ref ?? null,
+    path: bootRoute?.path ?? null,
+  }));
   const [revision, setRevision] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -78,7 +89,7 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [mode, setMode] = useState<'simple' | 'pro'>(getInitialMode);
+  const [mode, setMode] = useState<'simple' | 'pro'>(() => bootRoute?.mode ?? getInitialMode());
   // 刚从 GitHub 导入完成时，打开项目后直接进入「项目数据」页（传一次即清空）。
   const [insightsFor, setInsightsFor] = useState<string | null>(null);
   const modeRef = useRef(mode);
@@ -93,6 +104,120 @@ function Shell() {
   const skipSnapEffectRef = useRef(false);
   // 最近一次拿到快照的时间：页面加载后的 focus/visibility 事件可能立刻触发轮询，短窗口内不重复拉取。
   const lastSnapAtRef = useRef(0);
+  // Hash already applied to state; popstate/hashchange ignores echoes and non-route anchors (#main-content).
+  const lastHashRef = useRef<string>(typeof window !== 'undefined' ? window.location.hash : '');
+  const firstUrlSyncRef = useRef(true);
+  const bootingRef = useRef(booting);
+  bootingRef.current = booting;
+  const bootErrorRef = useRef(bootError);
+  bootErrorRef.current = bootError;
+
+  /** Adopt an opened repository into state exactly once (boot, switcher, modal, popstate). */
+  const adoptRepo = useCallback((
+    res: { repo: RepoInfo; status?: WorktreeStatus | null },
+    targetMode: 'simple' | 'pro',
+    targetView: ViewKey | null,
+    opts?: { keepQuery?: boolean },
+  ) => {
+    const next = res.repo;
+    const prevRepo = repoRef.current;
+    if (prevRepo && prevRepo !== next.path) queryClient.clear(prevRepo);
+    try { localStorage.setItem('gitatlas.repo', next.path); } catch { /* ignore */ }
+    const conflicted = (res.status?.counts.conflicted ?? 0) > 0;
+    repoRef.current = next.path;
+    lastSnapRevRef.current = res.status?.revision ?? null;
+    prevConflictRef.current = conflicted;
+    skipSnapEffectRef.current = Boolean(res.status);
+    lastSnapAtRef.current = Date.now();
+    setInsightsFor(targetView === 'insights' ? next.path : null);
+    setRepo(next.path);
+    setInfo(res.status?.repo ?? next);
+    setStatus(res.status ?? null);
+    setRevision((v) => v + 1);
+    setModalOpen(false);
+    setDrawerOpen(false);
+    if (!opts?.keepQuery) setRouteQuery((q) => (q.ref === null && q.path === null ? q : { ref: null, path: null }));
+    setView(targetView ?? (targetMode === 'pro' && conflicted ? 'conflicts' : 'history'));
+  }, []);
+
+  // Sync mode/repo/view/ref/path back to the hash. First sync after boot replaces the stale route;
+  // later state changes push one history entry. No-ops when the hash already matches, so no loops.
+  useEffect(() => {
+    if (booting || bootError) return;
+    const effectiveView: ViewKey | null = !repo ? null : mode === 'pro' ? view : view === 'insights' ? 'insights' : null;
+    const keepHistoryQuery = Boolean(repo) && mode === 'pro' && view === 'history';
+    const route: AppRoute = {
+      mode,
+      repo,
+      view: effectiveView,
+      ref: keepHistoryQuery ? routeQuery.ref : null,
+      path: keepHistoryQuery ? routeQuery.path : null,
+    };
+    const hash = formatHash(route);
+    if (hash === window.location.hash) {
+      lastHashRef.current = hash;
+      firstUrlSyncRef.current = false;
+      return;
+    }
+    try {
+      if (firstUrlSyncRef.current) window.history.replaceState(null, '', hash);
+      else window.history.pushState(null, '', hash);
+    } catch { /* ignore */ }
+    lastHashRef.current = hash;
+    firstUrlSyncRef.current = false;
+  }, [mode, repo, view, routeQuery, booting, bootError]);
+
+  // Browser back/forward (or manual hash edit): restore route state, opening a different repo on demand.
+  useEffect(() => {
+    const applyLocation = () => {
+      const hash = window.location.hash;
+      if (hash === lastHashRef.current) return;
+      const route = parseHash(hash);
+      if (!route) return; // plain anchor (e.g. #main-content) never touches app state
+      lastHashRef.current = hash;
+      setMode(route.mode);
+      setView(route.view ?? 'history');
+      setRouteQuery({ ref: route.ref, path: route.path });
+      const target = route.repo;
+      const current = repoRef.current;
+      if (target && target !== current) {
+        void (async () => {
+          try {
+            const res = await api.openRepo(target);
+            if (lastHashRef.current !== hash) return;
+            adoptRepo(res, route.mode, route.view, { keepQuery: true });
+          } catch (e) {
+            if (lastHashRef.current !== hash) return;
+            toast.error('打开仓库失败', errorDetail(e) || errorText(e));
+            // Stale repo in the URL: canonicalise to a repo-less route so the welcome screen is reachable.
+            const fallback = formatHash({ mode: route.mode, repo: null, view: null, ref: null, path: null });
+            try { window.history.replaceState(null, '', fallback); } catch { /* ignore */ }
+            lastHashRef.current = fallback;
+            const prev = repoRef.current;
+            if (prev) queryClient.clear(prev);
+            repoRef.current = null;
+            setRepo(null);
+            setInfo(null);
+            setStatus(null);
+            setRouteQuery({ ref: null, path: null });
+          }
+        })();
+      } else if (!target && current) {
+        queryClient.clear(current);
+        repoRef.current = null;
+        setRepo(null);
+        setInfo(null);
+        setStatus(null);
+        setRouteQuery({ ref: null, path: null });
+      }
+    };
+    window.addEventListener('popstate', applyLocation);
+    window.addEventListener('hashchange', applyLocation);
+    return () => {
+      window.removeEventListener('popstate', applyLocation);
+      window.removeEventListener('hashchange', applyLocation);
+    };
+  }, [adoptRepo, toast]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -138,7 +263,7 @@ function Shell() {
     };
   }, []);
 
-  // Boot: health check + restore last repo.
+  // Boot: health check + restore repo (hash route first, then localStorage fallback).
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -150,28 +275,35 @@ function Shell() {
       }
       let last: string | null = null;
       try { last = localStorage.getItem('gitatlas.repo'); } catch { /* ignore */ }
-      if (last) {
+      const route = bootRouteRef.current ?? null;
+      const routeMode = route?.mode ?? modeRef.current;
+      const routeRepo = route?.repo ?? null;
+      let opened = false;
+      if (routeRepo) {
+        try {
+          const res = await api.openRepo(routeRepo);
+          if (!cancelled) adoptRepo(res, routeMode, route?.view ?? null, { keepQuery: true });
+          opened = true;
+        } catch {
+          // Stale repo in the hash: fall through to last-known repo, then welcome; URL sync replaces the route.
+          if (!cancelled) setRouteQuery({ ref: null, path: null });
+        }
+      }
+      if (!opened && last && last !== routeRepo) {
         try {
           const res = await api.openRepo(last);
-          if (!cancelled) {
-            const conflicted = (res.status?.counts.conflicted ?? 0) > 0;
-            repoRef.current = res.repo.path;
-            lastSnapRevRef.current = res.status?.revision ?? null;
-            prevConflictRef.current = conflicted;
-            skipSnapEffectRef.current = Boolean(res.status);
-            lastSnapAtRef.current = Date.now();
-            setRepo(res.repo.path);
-            setInfo(res.status?.repo ?? res.repo);
-            setStatus(res.status ?? null);
-            if (conflicted && modeRef.current === 'pro') setView('conflicts');
-          }
+          if (!cancelled) adoptRepo(res, routeMode, route?.view ?? null);
+          opened = true;
         } catch {
           try { localStorage.removeItem('gitatlas.repo'); } catch { /* ignore */ }
         }
+      } else if (!opened && last && last === routeRepo) {
+        try { localStorage.removeItem('gitatlas.repo'); } catch { /* ignore */ }
       }
       if (!cancelled) setBooting(false);
     })();
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Close the mobile drawer with Escape.
@@ -266,6 +398,15 @@ function Shell() {
     setRevision((v) => v + 1);
   }, []);
 
+  const handleActionDone = useCallback((action: { title: string }) => {
+    toast.success('已执行：' + action.title);
+    refresh();
+  }, [toast, refresh]);
+
+  const updateHistoryRoute = useCallback((q: { ref: string | null; path: string | null }) => {
+    setRouteQuery((prev) => (prev.ref === q.ref && prev.path === q.path ? prev : q));
+  }, []);
+
   const manualRefresh = async () => {
     const r = repoRef.current;
     if (refreshing || !r) return;
@@ -281,25 +422,13 @@ function Shell() {
   };
 
   const openRepo = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null, opts?: { insights?: boolean }) => {
-    setDrawerOpen(false);
-    setInsightsFor(opts?.insights ? next.path : null);
-    try { localStorage.setItem('gitatlas.repo', next.path); } catch { /* ignore */ }
+    const targetView: ViewKey | null = opts?.insights ? 'insights' : null;
     withViewTransition('view', () => {
       contentRef.current?.scrollTo(0, 0);
-      repoRef.current = next.path;
-      lastSnapRevRef.current = nextStatus?.revision ?? null;
-      prevConflictRef.current = (nextStatus?.counts.conflicted ?? 0) > 0;
-      skipSnapEffectRef.current = Boolean(nextStatus);
-      lastSnapAtRef.current = Date.now();
-      setRepo(next.path);
-      setInfo(nextStatus?.repo ?? next);
-      setStatus(nextStatus ?? null);
-      setRevision((v) => v + 1);
-      setModalOpen(false);
       // 带着未解决冲突的仓库直接落到冲突解决页；GitHub 导入完成落到项目数据；其余落到提交历史。
-      if (modeRef.current === 'pro') setView(opts?.insights ? 'insights' : prevConflictRef.current ? 'conflicts' : 'history');
+      adoptRepo({ repo: next, status: nextStatus ?? null }, modeRef.current, targetView);
     });
-  }, []);
+  }, [adoptRepo]);
 
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
 
@@ -313,7 +442,10 @@ function Shell() {
   const enterPro = useCallback((target?: ViewKey) => {
     setDrawerOpen(false);
     setMode('pro');
-    if (target) setView(target);
+    if (target) {
+      if (target !== 'history') setRouteQuery((q) => (q.ref === null && q.path === null ? q : { ref: null, path: null }));
+      setView(target);
+    }
   }, []);
 
   const enterSimple = useCallback(() => {
@@ -324,11 +456,23 @@ function Shell() {
   const navigate = useCallback((v: ViewKey) => {
     setDrawerOpen(false);
     if (v === view) return;
+    if (view === 'history' && v !== 'history') {
+      setRouteQuery((q) => (q.ref === null && q.path === null ? q : { ref: null, path: null }));
+    }
     withViewTransition('view', () => {
       contentRef.current?.scrollTo(0, 0);
       setView(v);
     });
   }, [view]);
+
+  // Command palette view jumps: in simple mode only 工作台 / 项目数据 are addressable tabs.
+  const navigateFromPalette = useCallback((v: ViewKey) => {
+    if (modeRef.current === 'simple') {
+      setView(v === 'insights' ? 'insights' : 'working');
+      return;
+    }
+    navigate(v);
+  }, [navigate]);
 
   const goConflicts = () => navigate('conflicts');
 
@@ -373,8 +517,12 @@ function Shell() {
     <QuickSwitcher
       open={switcherOpen}
       currentRepo={repo}
+      mode={mode}
+      currentView={mode === 'pro' ? view : view === 'insights' ? 'insights' : 'working'}
       onClose={closeSwitcher}
       onOpened={openFromSwitcher}
+      onNavigate={navigateFromPalette}
+      onActionDone={handleActionDone}
     />
   );
 
@@ -413,6 +561,7 @@ function Shell() {
     if (!repo || !info) {
       return (
         <>
+          <a className="skip-link" href="#main-content">跳到主要内容</a>
           <SimpleWelcome onOpened={openRepo} onEnterPro={() => enterPro('working')} />
           {repoSwitcher}
         </>
@@ -420,6 +569,7 @@ function Shell() {
     }
     return (
       <>
+        <a className="skip-link" href="#sm-main">跳到主要内容</a>
         <SimpleApp
           key={repo}
           repo={repo}
@@ -431,6 +581,8 @@ function Shell() {
           onEnterPro={enterPro}
           initialInsights={insightsFor === repo}
           onInsightsConsumed={() => setInsightsFor(null)}
+          insightsOpen={view === 'insights'}
+          onInsightsChange={(open) => setView(open ? 'insights' : 'working')}
         />
         {repoSwitcher}
       </>
@@ -443,6 +595,7 @@ function Shell() {
 
   return (
     <>
+    <a className="skip-link" href="#main-content">跳到主要内容</a>
     <div className="app">
       <button
         type="button"
@@ -527,7 +680,7 @@ function Shell() {
         </div>
       </aside>
 
-      <main className="main">
+      <main className="main" id="main-content" tabIndex={-1}>
         {!repo || !info ? (
           <div className="content">
             <Welcome onOpened={openRepo} />
@@ -604,9 +757,10 @@ function Shell() {
             </div>
 
             <div ref={contentRef} className={'content' + (FILL_VIEWS.includes(view) ? ' content--fill' : '')}>
+              <ErrorBoundary resetKey={repo + ':' + view} onBack={() => navigate('history')}>
               <Suspense fallback={<div className="center-load"><Spinner /> 加载中…</div>}>
                 {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
-                {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
+                {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} routeRef={routeQuery.ref} routePath={routeQuery.path} onRouteQuery={updateHistoryRoute} />}
                 {view === 'insights' && <InsightsView key={repo} repo={repo} revision={revision} />}
                 {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
                 {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
@@ -616,6 +770,7 @@ function Shell() {
                 {view === 'tools' && <ToolsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
                 {view === 'journal' && <JournalView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
               </Suspense>
+              </ErrorBoundary>
             </div>
           </>
         )}

@@ -16,85 +16,111 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { Collapse, RefPill, CopyButton, StatAddDel, Spinner, EmptyState } from '../components/ui';
 import { relTime, fmtDate, fmtClock, fileBase, fileDir } from '../lib/format';
+import { useQuery } from '../lib/useQuery';
+import { buildQueryKey, isAbortError } from '../lib/query';
+import { VirtualList } from '../components/VirtualList';
 
 const PAGE = 60;
 
 interface Filters { ref: string; search: string; author: string; path: string }
 const EMPTY_FILTERS: Filters = { ref: 'all', search: '', author: '', path: '' };
 
-export default function HistoryView({ repo, info, revision, refresh }: ViewProps) {
+type HistoryProps = ViewProps & {
+  routeRef?: string | null;
+  routePath?: string | null;
+  onRouteQuery?: (q: { ref: string | null; path: string | null }) => void;
+};
+
+export default function HistoryView({ repo, info, revision, refresh, routeRef = null, routePath = null, onRouteQuery }: HistoryProps) {
   const toast = useToast();
   const confirm = useConfirm();
 
-  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [draft, setDraft] = useState<Filters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<Filters>(() => ({ ...EMPTY_FILTERS, ref: routeRef || 'all', path: routePath || '' }));
+  const [draft, setDraft] = useState<Filters>(() => ({ ...EMPTY_FILTERS, ref: routeRef || 'all', path: routePath || '' }));
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
   const [showMore, setShowMore] = useState(false);
 
-  const [log, setLog] = useState<LogResult | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Sync ref/path from browser back/forward without clobbering search/author or
+  // re-running a query for values this view just emitted into the URL itself.
+  useEffect(() => {
+    const wantRef = routeRef || 'all';
+    const wantPath = routePath || '';
+    const cur = filtersRef.current;
+    if (cur.ref === wantRef && (cur.path || '') === wantPath) return;
+    setFilters({ ...cur, ref: wantRef, path: wantPath });
+    setDraft((d) => ({ ...d, ref: wantRef, path: wantPath }));
+  }, [routeRef, routePath]);
+
+  const emitRoute = (f: Filters) => {
+    onRouteQuery?.({ ref: f.ref === 'all' ? null : f.ref || null, path: f.path.trim() ? f.path.trim() : null });
+  };
+
   const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const selectedShaRef = useRef<string | null>(null);
   selectedShaRef.current = selectedSha;
 
-  const [detail, setDetail] = useState<CommitDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
   const [tab, setTab] = useState<'files' | 'blame'>('files');
   const [fileSel, setFileSel] = useState<string | null>(null);
-  const [fileDiff, setFileDiff] = useState<{ path: string; unified: string; binary: boolean } | null>(null);
-  const [fileDiffLoading, setFileDiffLoading] = useState(false);
+  const [fileReq, setFileReq] = useState<{ sha: string; path: string } | null>(null);
 
   const [blamePath, setBlamePath] = useState('');
   const blamePathRef = useRef('');
   blamePathRef.current = blamePath;
-  const [blame, setBlame] = useState<BlameLine[] | null>(null);
-  const [blameLoading, setBlameLoading] = useState(false);
+  const [blameReq, setBlameReq] = useState<{ sha: string; path: string } | null>(null);
+  const [blameNonce, setBlameNonce] = useState(0);
+  const [blameExtra, setBlameExtra] = useState<{ key: string; lines: BlameLine[]; hasMore: boolean } | null>(null);
+  const [blameAll, setBlameAll] = useState<{ key: string; lines: BlameLine[] } | null>(null);
   const [blameVisible, setBlameVisible] = useState(300);
-  const [blameHasMore, setBlameHasMore] = useState(false);
   const [blameMoreLoading, setBlameMoreLoading] = useState(false);
 
   const [prompt, setPrompt] = useState<null | { kind: 'branch' | 'tag'; sha: string }>(null);
   const [busy, setBusy] = useState(false);
 
-  // Load the commit page whenever filters or repo state change.
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    api.log(repo, {
+  // First page comes from the shared query cache (SWR + abort/seq guard + dedupe).
+  const logKey = buildQueryKey({
+    repo,
+    kind: 'history/log',
+    ref: filters.ref === 'all' ? null : filters.ref,
+    args: { search: filters.search, author: filters.author, path: filters.path, limit: PAGE },
+  });
+  const logKeyRef = useRef(logKey);
+  logKeyRef.current = logKey;
+  const logQuery = useQuery<LogResult>(
+    logKey,
+    (signal) => api.log(repo, {
       limit: PAGE,
       ref: filters.ref === 'all' ? undefined : filters.ref,
       search: filters.search || undefined,
       author: filters.author || undefined,
       path: filters.path || undefined,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setLog(res);
-        const first = res.commits[0]?.sha ?? null;
-        const prev = selectedShaRef.current;
-        if (!prev) {
-          setSelectedSha(first);
-        } else if (prev !== first && !res.commits.some((c) => c.sha === prev)) {
-          // 轮询的首页/筛选结果可能不含已选提交；确认它确实消失（被重写/清理）后才改选。
-          void api.commitDetail(repo, prev)
-            .then(() => { /* 提交仍在（可能在后续分页），保留选中。 */ })
-            .catch(() => {
-              if (cancelled) return;
-              setSelectedSha((cur) => (cur === prev ? first : cur));
-            });
-        }
-      })
-      .catch((e) => { if (!cancelled) { setLog({ commits: [], hasMore: false, headSha: null }); toast.error('读取提交历史失败', errorDetail(e) || errorText(e)); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [repo, revision, filters, toast]);
+    }, signal),
+    { refreshToken: revision, staleTime: 15_000 },
+  );
+  const log = logQuery.data ?? null;
+  const loading = logQuery.loading;
+  const logError = logQuery.error;
+  useEffect(() => {
+    if (logError && !isAbortError(logError)) toast.error('读取提交历史失败', errorDetail(logError) || errorText(logError));
+  }, [logError, toast]);
 
-  const commits = log?.commits ?? [];
+  // Extra pages ("加载更多") are kept locally per log key; refreshes reset pagination like before.
+  const [more, setMore] = useState<{ key: string; commits: LogResult['commits']; hasMore: boolean; headSha: string | null } | null>(null);
+  useEffect(() => {
+    setMore(null);
+  }, [logKey, revision]);
+  const moreActive = more && more.key === logKey ? more : null;
+  const commits = useMemo(() => [...(log?.commits ?? []), ...(moreActive?.commits ?? [])], [log, moreActive]);
   const graph = useMemo(() => layoutGraph(commits), [commits]);
-  const headSha = log?.headSha ?? info.headSha;
+  const hasMore = moreActive ? moreActive.hasMore : (log?.hasMore ?? false);
+  const headSha = (moreActive ? moreActive.headSha : log?.headSha) ?? info.headSha;
 
   const loadMore = async () => {
-    if (!log || loadingMore) return;
+    if (!log || loadingMoreRef.current || !hasMore) return;
+    const keyAtStart = logKey;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
       const res = await api.log(repo, {
@@ -105,116 +131,188 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
         author: filters.author || undefined,
         path: filters.path || undefined,
       });
-      setLog({ commits: [...commits, ...res.commits], hasMore: res.hasMore, headSha: res.headSha });
+      if (logKeyRef.current !== keyAtStart) return;
+      setMore({ key: keyAtStart, commits: [...(moreActive?.commits ?? []), ...res.commits], hasMore: res.hasMore, headSha: res.headSha });
     } catch (e) {
-      toast.error('加载更多提交失败', errorDetail(e) || errorText(e));
+      if (logKeyRef.current === keyAtStart) toast.error('加载更多提交失败', errorDetail(e) || errorText(e));
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
   };
 
-  // Load details of the selected commit.
+  // Keep selection valid when the first page/filter result changes (e.g. rewritten history).
+  useEffect(() => {
+    if (!log) return undefined;
+    let cancelled = false;
+    const first = log.commits[0]?.sha ?? null;
+    const prev = selectedShaRef.current;
+    if (!prev) {
+      setSelectedSha(first);
+    } else if (prev !== first && !log.commits.some((c) => c.sha === prev)) {
+      // 轮询的首页/筛选结果可能不含已选提交；确认它确实消失（被重写/清理）后才改选。
+      void api.commitDetail(repo, prev)
+        .then(() => { /* 提交仍在（可能在后续分页），保留选中。 */ })
+        .catch(() => {
+          if (cancelled) return;
+          setSelectedSha((cur) => (cur === prev ? first : cur));
+        });
+    }
+    return () => { cancelled = true; };
+  }, [log, repo]);
+
+  // Detail read is cached per selected SHA and revalidated on revision bumps.
+  const detailKey = selectedSha ? buildQueryKey({ repo, kind: 'history/detail', ref: selectedSha }) : null;
+  const detailQuery = useQuery<CommitDetail>(
+    detailKey,
+    (signal) => api.commitDetail(repo, selectedSha as string, false, signal),
+    { refreshToken: revision, staleTime: 15_000 },
+  );
+  const detail = selectedSha ? (detailQuery.data ?? null) : null;
+  const detailLoading = Boolean(selectedSha) && detailQuery.loading;
+  const detailError = detailQuery.error;
+  useEffect(() => {
+    if (!detailError || isAbortError(detailError) || detailQuery.data) return;
+    toast.error('读取提交详情失败', errorDetail(detailError) || errorText(detailError));
+  }, [detailError, detailQuery.data, toast]);
+
+  // Reset per-selection UI state as soon as the selected commit changes.
   const detailShaRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!selectedSha) {
-      detailShaRef.current = null;
-      setDetail(null);
-      setDetailLoading(false);
-      return;
-    }
     const selectionChanged = detailShaRef.current !== selectedSha;
     detailShaRef.current = selectedSha;
-    let cancelled = false;
-    if (selectionChanged) {
-      setDetailLoading(true);
-      setDetail(null);
-      setFileSel(null);
-      setFileDiff(null);
-      setFileDiffLoading(false);
-      setBlame(null);
-      setBlamePath('');
-    }
-    api.commitDetail(repo, selectedSha)
-      .then((d) => {
-        if (cancelled) return;
-        setDetail(d);
-        if (selectionChanged) {
-          setFileSel(null);
-          setFileDiff(null);
-          setBlame(null);
-          const first = d.files.find((f) => f.status !== 'D');
-          setBlamePath(first ? first.path : '');
-        } else {
-          // revision 刷新只更新详情，保留文件选择、文件差异与行级追溯；目标不存在时才回落。
-          setFileSel((prev) => (prev && d.files.some((f) => f.path === prev) ? prev : null));
-          setFileDiff((prev) => (prev && d.files.some((f) => f.path === prev.path) ? prev : null));
-          setBlamePath((prev) => {
-            if (prev && d.files.some((f) => f.path === prev)) return prev;
-            const first = d.files.find((f) => f.status !== 'D');
-            return first ? first.path : '';
-          });
-          if (!blamePathRef.current || !d.files.some((f) => f.path === blamePathRef.current)) setBlame(null);
-        }
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        if (selectionChanged) {
-          setDetail(null);
-          toast.error('读取提交详情失败', errorDetail(e) || errorText(e));
-        }
-      })
-      .finally(() => { if (!cancelled) setDetailLoading(false); });
-    return () => { cancelled = true; };
-  }, [repo, selectedSha, revision, toast]);
+    if (!selectionChanged) return;
+    setFileSel(null);
+    setFileReq(null);
+    setBlameReq(null);
+    setBlameExtra(null);
+    setBlameAll(null);
+    setBlameVisible(300);
+    setBlamePath('');
+  }, [selectedSha]);
 
-  const applyDraft = () => setFilters({ ...draft, search: draft.search.trim(), author: draft.author.trim(), path: draft.path.trim() });
-  const resetFilters = () => { setDraft(EMPTY_FILTERS); setFilters(EMPTY_FILTERS); };
+  // When detail data arrives, initialise defaults for a new selection; on revision refreshes
+  // keep file selection, file diff and blame target, only falling back if the file vanished.
+  const detailAppliedShaRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!detail) return;
+    if (detailAppliedShaRef.current !== detail.sha) {
+      detailAppliedShaRef.current = detail.sha;
+      setFileSel(null);
+      setFileReq(null);
+      setBlameReq(null);
+      setBlameExtra(null);
+      setBlameAll(null);
+      const first = detail.files.find((f) => f.status !== 'D');
+      setBlamePath(first ? first.path : '');
+      return;
+    }
+    setFileSel((prev) => (prev && detail.files.some((f) => f.path === prev) ? prev : null));
+    setFileReq((prev) => (prev && prev.sha === detail.sha && detail.files.some((f) => f.path === prev.path) ? prev : null));
+    setBlamePath((prev) => {
+      if (prev && detail.files.some((f) => f.path === prev)) return prev;
+      const first = detail.files.find((f) => f.status !== 'D');
+      return first ? first.path : '';
+    });
+    if (!blamePathRef.current || !detail.files.some((f) => f.path === blamePathRef.current)) {
+      setBlameReq(null);
+      setBlameExtra(null);
+      setBlameAll(null);
+    }
+  }, [detail]);
+
+  // File diff read is cached per (sha, path).
+  const fileDiffKey = fileReq ? buildQueryKey({ repo, kind: 'history/file-diff', ref: fileReq.sha, args: { path: fileReq.path } }) : null;
+  const fileDiffQuery = useQuery<{ path: string; unified: string; binary: boolean }>(
+    fileDiffKey,
+    (signal) => api.fileDiff(repo, fileReq!.sha, fileReq!.path, signal),
+    { refreshToken: revision, staleTime: 60_000 },
+  );
+  const fileDiff = fileReq ? (fileDiffQuery.data ?? null) : null;
+  const fileDiffLoading = Boolean(fileReq) && fileDiffQuery.loading;
+  const fileDiffError = fileDiffQuery.error;
+  useEffect(() => {
+    if (fileDiffError && !isAbortError(fileDiffError)) toast.error('读取文件差异失败', errorDetail(fileDiffError) || errorText(fileDiffError));
+  }, [fileDiffError, toast]);
+
+  // Blame first window is cached per (sha, path); extra pages / "show all" stay local.
+  const blameKey = blameReq ? buildQueryKey({ repo, kind: 'history/blame', ref: blameReq.sha, args: { path: blameReq.path, limit: 300 } }) : null;
+  const blameKeyRef = useRef(blameKey);
+  blameKeyRef.current = blameKey;
+  const blameQuery = useQuery<{ lines: BlameLine[]; hasMore?: boolean }>(
+    blameKey,
+    (signal) => api.blame(repo, blameReq!.path, blameReq!.sha, { offset: 0, limit: 300 }, signal),
+    { refreshToken: `${revision}:${blameNonce}`, staleTime: 30_000 },
+  );
+  const blameError = blameQuery.error;
+  useEffect(() => {
+    if (blameError && !isAbortError(blameError)) toast.error('行级追溯失败', errorDetail(blameError) || errorText(blameError));
+  }, [blameError, toast]);
+  const blameBase = blameQuery.data;
+  const blameAllActive = blameAll && blameAll.key === blameKey ? blameAll : null;
+  const blameExtraActive = blameExtra && blameExtra.key === blameKey ? blameExtra : null;
+  const blame = !blameReq || !blameBase
+    ? null
+    : blameAllActive
+      ? blameAllActive.lines
+      : [...blameBase.lines, ...(blameExtraActive?.lines ?? [])];
+  const blameLoading = Boolean(blameReq) && blameQuery.loading;
+  const blameHasMore = blameAllActive ? false : blameExtraActive ? blameExtraActive.hasMore : !!blameBase?.hasMore;
+
+  const applyDraft = () => {
+    const next: Filters = { ...draft, search: draft.search.trim(), author: draft.author.trim(), path: draft.path.trim() };
+    setFilters(next);
+    setDraft(next);
+    emitRoute(next);
+  };
+  const resetFilters = () => {
+    setDraft(EMPTY_FILTERS);
+    setFilters(EMPTY_FILTERS);
+    onRouteQuery?.({ ref: null, path: null });
+  };
   const activeFilterCount = (filters.search ? 1 : 0) + (filters.author ? 1 : 0) + (filters.path ? 1 : 0) + (filters.ref !== 'all' ? 1 : 0);
 
-  const openFileDiff = async (f: CommitFile) => {
+  const openFileDiff = (f: CommitFile) => {
     if (!detail) return;
     setFileSel(f.path);
-    setFileDiff(null);
-    setFileDiffLoading(true);
-    try {
-      const d = await api.fileDiff(repo, detail.sha, f.path);
-      setFileDiff(d);
-    } catch (e) {
-      toast.error('读取文件差异失败', errorDetail(e) || errorText(e));
-    } finally {
-      setFileDiffLoading(false);
-    }
+    setFileReq({ sha: detail.sha, path: f.path });
   };
 
-  const doBlame = async () => {
-    if (!blamePath.trim() || !selectedSha) return;
-    setBlameLoading(true);
-    setBlame(null);
+  const doBlame = () => {
+    const path = blamePath.trim();
+    if (!path || !selectedSha) return;
+    setBlameExtra(null);
+    setBlameAll(null);
     setBlameVisible(300);
-    try {
-      // 只取首窗（300 行），其余按需续读；避免 5k 行文件一次加载整份 blame。
-      const res = await api.blame(repo, blamePath.trim(), selectedSha, { offset: 0, limit: 300 });
-      setBlame(res.lines);
-      setBlameHasMore(!!res.hasMore);
-    } catch (e) {
-      toast.error('行级追溯失败', errorDetail(e) || errorText(e));
-    } finally {
-      setBlameLoading(false);
-    }
+    setBlameReq({ sha: selectedSha, path });
+    // Explicit 追溯 always refreshes the first window, even when this key is cached.
+    setBlameNonce((n) => n + 1);
   };
 
   const loadMoreBlame = async (all = false) => {
-    if (!blame || !selectedSha || blameMoreLoading) return;
+    if (!blame || !blameReq || !blameKey || blameMoreLoading) return;
+    const keyAtStart = blameKey;
+    const loaded = blame.length;
     setBlameMoreLoading(true);
     try {
       const res = all
-        ? await api.blame(repo, blamePath.trim(), selectedSha)
-        : await api.blame(repo, blamePath.trim(), selectedSha, { offset: blame.length, limit: 500 });
-      setBlame((prev) => all ? res.lines : [...(prev ?? []), ...res.lines]);
-      setBlameHasMore(all ? false : !!res.hasMore);
-      setBlameVisible(all ? res.lines.length : (n) => n + 500);
+        ? await api.blame(repo, blameReq.path, blameReq.sha)
+        : await api.blame(repo, blameReq.path, blameReq.sha, { offset: loaded, limit: 500 });
+      if (blameKeyRef.current !== keyAtStart) return;
+      if (all) {
+        setBlameAll({ key: keyAtStart, lines: res.lines });
+        setBlameExtra(null);
+        setBlameVisible(res.lines.length);
+      } else {
+        setBlameExtra((prev) => ({
+          key: keyAtStart,
+          lines: [...(prev && prev.key === keyAtStart ? prev.lines : []), ...res.lines],
+          hasMore: !!res.hasMore,
+        }));
+        setBlameVisible((n) => n + 500);
+      }
     } catch (e) {
-      toast.error('行级追溯失败', errorDetail(e) || errorText(e));
+      if (blameKeyRef.current === keyAtStart) toast.error('行级追溯失败', errorDetail(e) || errorText(e));
     } finally {
       setBlameMoreLoading(false);
     }
@@ -304,11 +402,20 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                 onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="搜索提交信息" />
             </div>
             <div className="select-wrap" style={{ width: 150 }}>
-              <select className="select select--sm" value={draft.ref} onChange={(e) => { const ref = e.target.value; setDraft((d) => ({ ...d, ref })); setFilters((f) => ({ ...f, ref })); }} aria-label="按引用筛选">
+              <select className="select select--sm" value={draft.ref} onChange={(e) => {
+                const ref = e.target.value;
+                setDraft((d) => ({ ...d, ref }));
+                const next: Filters = { ...filtersRef.current, ref };
+                setFilters(next);
+                emitRoute(next);
+              }} aria-label="按引用筛选">
                 <option value="all">所有引用</option>
                 {info.branch && <option value={info.branch}>当前分支 · {info.branch}</option>}
                 {(info.branchNames ?? []).filter((b) => b !== info.branch).map((b) => <option key={b} value={b}>分支 · {b}</option>)}
                 {(info.tagNames ?? []).map((t) => <option key={t} value={t}>标签 · {t}</option>)}
+                {draft.ref !== 'all' && draft.ref !== info.branch && !(info.branchNames ?? []).includes(draft.ref) && !(info.tagNames ?? []).includes(draft.ref) && (
+                  <option value={draft.ref}>引用 · {draft.ref}</option>
+                )}
               </select>
             </div>
             <button type="button" className="btn btn--sm btn--primary" onClick={applyDraft}><Search size={13} /> 查询</button>
@@ -376,10 +483,10 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
           )}
         </div>
         <div className="hist-list__foot">
-          <span className="muted small">共 {commits.length} 条{log?.hasMore ? '（还有更多）' : ''}</span>
+          <span className="muted small">共 {commits.length} 条{hasMore ? '（还有更多）' : ''}</span>
           <span className="spacer" />
-          <button type="button" className="icon-btn icon-btn--sm" title="刷新历史" onClick={() => refresh()}><RefreshCw size={13} /></button>
-          {log?.hasMore && <button type="button" className="btn btn--sm" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore && <Spinner size={12} />} 加载更多</button>}
+          <button type="button" className="icon-btn icon-btn--sm" title="刷新历史" aria-label="刷新历史" onClick={() => refresh()}><RefreshCw size={13} /></button>
+          {hasMore && <button type="button" className="btn btn--sm" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore && <Spinner size={12} />} 加载更多</button>}
         </div>
       </div>
 
@@ -451,7 +558,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                       <div className="code-panel__head">
                         <span className="mono ellipsis">{fileSel}</span>
                         <span className="spacer" />
-                        <button type="button" className="icon-btn icon-btn--sm" title="关闭文件差异" onClick={() => { setFileSel(null); setFileDiff(null); }}><X size={13} /></button>
+                        <button type="button" className="icon-btn icon-btn--sm" title="关闭文件差异" aria-label="关闭文件差异" onClick={() => { setFileSel(null); setFileReq(null); }}><X size={13} /></button>
                       </div>
                       {fileDiffLoading ? <div className="center-load"><Spinner /> 正在读取文件差异…</div>
                         : fileDiff ? <DiffView unified={fileDiff.unified} binary={fileDiff.binary} />
@@ -472,17 +579,23 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                       : blame.length === 0 ? <div className="diff-empty">该文件在此提交中为空，没有可追溯的行。</div>
                         : (
                           <>
-                          <div className="blame">
-                            {blame.slice(0, blameVisible).map((l) => (
-                              <div key={l.line} className="blame__row">
+                          <VirtualList
+                            items={blame.slice(0, blameVisible)}
+                            rowHeight={22}
+                            overscan={8}
+                            className="blame"
+                            ariaLabel="行级追溯"
+                            getKey={(l) => l.line}
+                            renderItem={(l) => (
+                              <div className="blame__row">
                                 <span className="blame__no">{l.line}</span>
                                 <span className="blame__sha mono" title={l.sha + ' · ' + l.summary}>{l.shortSha}</span>
                                 <span className="blame__author" title={l.summary}>{l.author}</span>
                                 <span className="blame__date">{fmtDate(l.date)}</span>
                                 <span className="blame__text mono">{l.text}</span>
                               </div>
-                            ))}
-                          </div>
+                            )}
+                          />
                           {(blame.length > blameVisible || blameHasMore) && (
                             <div className="blame-more">
                               <span>已显示 {Math.min(blameVisible, blame.length)} 行{blameHasMore ? '（还有更多）' : ''}</span>

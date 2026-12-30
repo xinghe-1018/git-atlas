@@ -576,6 +576,87 @@ html[data-vt-ok] .topbar__heading { animation: none; }
 .welcome-card:active, .recent-item:active { transform: scale(0.985); }
 .recent-item { transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out); }
 
+/* ---------- Accessibility: skip link + panel error boundary ---------- */
+.skip-link {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  z-index: 3000;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent-strong);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  transform: translateY(-160%);
+  transition: transform 0.15s var(--ease-out);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: none;
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+.error-boundary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(100% - 32px, 620px);
+  margin: 24px auto;
+  padding: 30px 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: center;
+  box-sizing: border-box;
+}
+.error-boundary__icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
+  background: var(--red-soft);
+  color: var(--red);
+}
+.error-boundary__title {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+.error-boundary__desc {
+  max-width: 440px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.error-boundary__detail {
+  max-width: 100%;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--red);
+  font-size: 11px;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+.error-boundary__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* ---------- Loading / empty ---------- */
 .center-load { animation: fadeInSoft 200ms var(--ease-out) 90ms both; }
 .empty { animation: noticeEnter 240ms var(--ease-out) both; }

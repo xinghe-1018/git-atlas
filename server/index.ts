@@ -10,7 +10,9 @@ import { registerRepoRoutes } from './routes/repos.ts';
 import { registerGithubRoutes } from './routes/github.ts';
 import { registerSaveRoutes } from './routes/save.ts';
 import { registerEventRoutes } from './routes/events.ts';
+import { registerActionRoutes } from './routes/actions.ts';
 import { cacheStats } from './git/read-cache.ts';
+import { disposeAllCatFilePools } from './git/catfile.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -124,6 +126,7 @@ registerGithubRoutes(app);
 registerSaveRoutes(app);
 registerOpsRoutes(app);
 registerEventRoutes(app);
+registerActionRoutes(app);
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: '接口不存在', code: 'API_NOT_FOUND' });
@@ -171,5 +174,10 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(sig, () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 500).unref(); });
+  process.on(sig, () => {
+    void disposeAllCatFilePools().finally(() => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 500).unref();
+    });
+  });
 }

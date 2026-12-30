@@ -1,20 +1,85 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
-  AlertTriangle, ChevronRight, FolderGit2, Loader2, RefreshCw, Search, Star, X,
+  Activity, AlertTriangle, Archive, ChevronRight, Cloud, FolderGit2, GitBranch, GitCommitHorizontal, Loader2,
+  Play, RefreshCw, ScrollText, Search, Sparkles, Star, Tag, Wrench, X,
 } from 'lucide-react';
 import type { CatalogEntry, RepoInfo, WorktreeStatus } from '@shared/types';
-import { api, errorDetail, errorText } from '../api';
+import { api, errorDetail, errorText, type ActionDef } from '../api';
+import type { ViewKey } from '../view-types';
 import { Modal } from './Modal';
+
+export type PaletteMode = 'simple' | 'pro';
 
 export interface QuickSwitcherProps {
   open: boolean;
   currentRepo?: string | null;
   onClose: () => void;
   onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
+  mode?: PaletteMode;
+  currentView?: ViewKey | null;
+  onNavigate?: (view: ViewKey) => void;
+  onActionDone?: (action: ActionDef) => void;
 }
+
+interface PaletteView {
+  key: string;
+  view: ViewKey;
+  label: string;
+  hint: string;
+  icon: typeof Activity;
+}
+
+export const PRO_PALETTE_VIEWS: readonly PaletteView[] = [
+  { key: 'view-working', view: 'working', label: '工作台', hint: '查看改动、暂存与提交', icon: GitCommitHorizontal },
+  { key: 'view-history', view: 'history', label: '提交历史', hint: '浏览提交、文件差异与行级追溯', icon: GitCommitHorizontal },
+  { key: 'view-branches', view: 'branches', label: '分支', hint: '创建、切换、合并与删除分支', icon: GitBranch },
+  { key: 'view-remotes', view: 'remotes', label: '远程仓库', hint: 'fetch / pull / push 与远端管理', icon: Cloud },
+  { key: 'view-tags', view: 'tags', label: '标签', hint: '创建与删除标签', icon: Tag },
+  { key: 'view-stash', view: 'stash', label: '储藏', hint: '暂存、取出与删除储藏', icon: Archive },
+  { key: 'view-conflicts', view: 'conflicts', label: '冲突解决', hint: '处理合并/变基冲突与继续操作', icon: AlertTriangle },
+  { key: 'view-tools', view: 'tools', label: '高级工具', hint: 'rebase、bisect、工作树等', icon: Wrench },
+  { key: 'view-journal', view: 'journal', label: '操作日志', hint: '查看仓库操作记录', icon: ScrollText },
+  { key: 'view-insights', view: 'insights', label: '项目数据', hint: '提交节奏、贡献者与仓库洞察', icon: Activity },
+];
+
+export const SIMPLE_PALETTE_VIEWS: readonly PaletteView[] = [
+  { key: 'view-simple-working', view: 'working', label: '工作台', hint: '返回极简工作台', icon: Sparkles },
+  { key: 'view-simple-insights', view: 'insights', label: '项目数据', hint: '查看提交节奏与仓库洞察', icon: Activity },
+];
+
+/** Safe low-risk subset exposed in simple mode (registered backend ids only). */
+export const SIMPLE_SAFE_ACTION_IDS: readonly string[] = [
+  'save', 'remote-fetch', 'remote-pull', 'remote-push', 'undo-save', 'undo-last', 'branch-create', 'stash-push',
+];
+
+/** Required params the command palette cannot infer inline; disable the row with a reason. */
+export function actionDisabledReason(action: ActionDef): string | null {
+  const missing = (action.params ?? []).filter((p) => p.required && p.default === undefined);
+  if (missing.length === 0) return null;
+  return '需要参数：' + missing.map((p) => p.label || p.name).join('、');
+}
+
+function matchesPaletteQuery(text: string, tokens: readonly string[]): boolean {
+  if (tokens.length === 0) return true;
+  const haystack = text.toLowerCase().replace(/\\/g, '/');
+  return tokens.every((token) => haystack.includes(token));
+}
+
+export function visiblePaletteActions(actions: readonly ActionDef[], mode: PaletteMode, query: string): ActionDef[] {
+  const tokens = queryTokens(query);
+  return actions
+    .filter((a) => mode === 'pro' || SIMPLE_SAFE_ACTION_IDS.includes(a.id))
+    .filter((a) => matchesPaletteQuery([a.title, a.description || '', a.id, a.area].join('\n'), tokens));
+}
+
+type PaletteRow =
+  | { kind: 'repo'; entry: CatalogEntry }
+  | { kind: 'view'; item: PaletteView; active: boolean }
+  | { kind: 'action'; action: ActionDef; disabledReason: string | null };
 
 const LISTBOX_ID = 'qsw-listbox';
 const MAX_RESULTS = 100;
+const MAX_ACTION_RESULTS = 30;
 
 function optionId(index: number): string {
   return `qsw-opt-${index}`;
@@ -139,7 +204,9 @@ interface OpenFailure {
  * Tab stays trapped inside Modal. On close the previous focus target is restored when still
  * connected; after switching repositories it falls back to the new topbar repository button.
  */
-export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: QuickSwitcherProps) {
+export function QuickSwitcher({
+  open, currentRepo = null, onClose, onOpened, mode = 'pro', currentView = null, onNavigate, onActionDone,
+}: QuickSwitcherProps) {
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<SwitcherError | null>(null);
@@ -147,6 +214,9 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
   const [activeIndex, setActiveIndex] = useState(0);
   const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [openError, setOpenError] = useState<OpenFailure | null>(null);
+  const [actions, setActions] = useState<ActionDef[]>([]);
+  const [runningAction, setRunningAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ actionTitle: string; message: string; detail?: string } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -155,6 +225,9 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
   const loadSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const openingRef = useRef(false);
+  const runningActionRef = useRef(false);
+  const actionsSeqRef = useRef(0);
+  const actionsAbortRef = useRef<AbortController | null>(null);
 
   // Capture the trigger while rendering the closed -> open transition, before Modal moves focus.
   // Doing this during render (rather than in an effect) survives Modal's own focus handling and
@@ -183,12 +256,50 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
     }
   }, []);
 
+  // Backend Action Registry is optional during rollout: any failure (404, 400, offline)
+  // silently hides the actions group while repo switching keeps working.
+  const loadActions = useCallback(async () => {
+    const seq = ++actionsSeqRef.current;
+    actionsAbortRef.current?.abort();
+    if (!currentRepo) {
+      setActions([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    actionsAbortRef.current = ctrl;
+    try {
+      const res = await api.actions(currentRepo, ctrl.signal);
+      if (seq !== actionsSeqRef.current) return;
+      setActions(Array.isArray(res?.actions) ? res.actions : []);
+    } catch {
+      if (seq === actionsSeqRef.current) setActions([]);
+    }
+  }, [currentRepo]);
+
   const handleClose = useCallback(() => {
     // Cancel any in-flight open synchronously; the open=false effect also bumps the sequence.
     requestSeqRef.current++;
     openingRef.current = false;
     onClose();
   }, [onClose]);
+
+  const runAction = useCallback(async (action: ActionDef) => {
+    if (!currentRepo || runningActionRef.current) return;
+    runningActionRef.current = true;
+    setRunningAction(action.id);
+    setActionError(null);
+    try {
+      await api.runAction(action.id, { repo: currentRepo });
+      runningActionRef.current = false;
+      setRunningAction(null);
+      onActionDone?.(action);
+      handleClose();
+    } catch (e) {
+      runningActionRef.current = false;
+      setRunningAction(null);
+      setActionError({ actionTitle: action.title, message: errorText(e) || '操作失败', detail: errorDetail(e) });
+    }
+  }, [currentRepo, onActionDone, handleClose]);
 
   const openEntry = useCallback(async (entry: CatalogEntry) => {
     if (openingRef.current || !entry?.path) return;
@@ -227,6 +338,11 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
       requestSeqRef.current++;
       openingRef.current = false;
       setLoading(false);
+      actionsSeqRef.current++;
+      actionsAbortRef.current?.abort();
+      runningActionRef.current = false;
+      setRunningAction(null);
+      setActionError(null);
       if (!everOpenedRef.current) return undefined;
       const trigger = triggerRef.current;
       triggerRef.current = null;
@@ -250,31 +366,62 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
     setOpenError(null);
     setOpeningPath(null);
     openingRef.current = false;
+    runningActionRef.current = false;
+    setRunningAction(null);
+    setActionError(null);
     void loadCatalog();
+    void loadActions();
     inputRef.current?.focus({ preventScroll: true });
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = prevOverflow; };
-  }, [open, loadCatalog]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      actionsAbortRef.current?.abort();
+    };
+  }, [open, loadCatalog, loadActions]);
 
   const visible = useMemo(() => visibleCatalogEntries(entries, query), [entries, query]);
   const shown = useMemo(() => visible.slice(0, MAX_RESULTS), [visible]);
   const hiddenCount = useMemo(() => entries.filter((entry) => !isOpenable(entry)).length, [entries]);
-  const active = shown.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), shown.length - 1);
+  const commandsAvailable = Boolean(currentRepo) && typeof onNavigate === 'function';
+  const viewRows = useMemo(() => {
+    if (!commandsAvailable) return [];
+    const list = mode === 'simple' ? SIMPLE_PALETTE_VIEWS : PRO_PALETTE_VIEWS;
+    const tokens = queryTokens(query);
+    return list
+      .filter((item) => matchesPaletteQuery(item.label + '\n' + item.hint, tokens))
+      .map((item) => ({ kind: 'view' as const, item, active: item.view === currentView }));
+  }, [commandsAvailable, currentView, mode, query]);
+  const matchingActions = useMemo(() => (
+    currentRepo ? visiblePaletteActions(actions, mode, query) : []
+  ), [currentRepo, actions, mode, query]);
+  const actionRows = useMemo(() => (
+    matchingActions.slice(0, MAX_ACTION_RESULTS).map((action) => ({
+      kind: 'action' as const,
+      action,
+      disabledReason: actionDisabledReason(action),
+    }))
+  ), [matchingActions]);
+  const rows: PaletteRow[] = [
+    ...shown.map((entry) => ({ kind: 'repo' as const, entry })),
+    ...viewRows,
+    ...actionRows,
+  ];
+  const active = rows.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), rows.length - 1);
 
   useEffect(() => {
     setActiveIndex((i) => {
-      if (shown.length === 0) return 0;
-      return Math.min(Math.max(i, 0), shown.length - 1);
+      if (rows.length === 0) return 0;
+      return Math.min(Math.max(i, 0), rows.length - 1);
     });
-  }, [shown.length]);
+  }, [rows.length]);
 
   useEffect(() => {
     if (!open || active < 0) return;
     const el = document.getElementById(optionId(active));
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [open, active, query, entries]);
+  }, [open, active, query, rows.length]);
 
   const resetSearch = useCallback(() => {
     setQuery('');
@@ -287,7 +434,24 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
     setQuery(value);
     setActiveIndex(0);
     setOpenError(null);
+    setActionError(null);
   }, []);
+
+  const activateRow = (row: PaletteRow | undefined, index?: number) => {
+    if (!row || openingRef.current || runningActionRef.current) return;
+    if (index !== undefined) setActiveIndex(index);
+    if (row.kind === 'repo') {
+      void openEntry(row.entry);
+      return;
+    }
+    if (row.kind === 'view') {
+      handleClose();
+      onNavigate?.(row.item.view);
+      return;
+    }
+    if (row.disabledReason) return;
+    void runAction(row.action);
+  };
 
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     const composing = e.nativeEvent.isComposing || e.keyCode === 229;
@@ -301,24 +465,23 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (openingRef.current || shown.length === 0) return;
+      if (openingRef.current || runningActionRef.current || rows.length === 0) return;
       setActiveIndex((prev) => {
-        const cur = Math.min(Math.max(prev, 0), shown.length - 1);
-        return e.key === 'ArrowDown' ? (cur + 1) % shown.length : (cur - 1 + shown.length) % shown.length;
+        const cur = Math.min(Math.max(prev, 0), rows.length - 1);
+        return e.key === 'ArrowDown' ? (cur + 1) % rows.length : (cur - 1 + rows.length) % rows.length;
       });
       return;
     }
     if (e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
-      if (openingRef.current || shown.length === 0) return;
-      setActiveIndex(e.key === 'Home' ? 0 : shown.length - 1);
+      if (openingRef.current || runningActionRef.current || rows.length === 0) return;
+      setActiveIndex(e.key === 'Home' ? 0 : rows.length - 1);
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (openingRef.current || shown.length === 0) return;
-      const entry = shown[active] ?? shown[0];
-      if (entry) void openEntry(entry);
+      if (openingRef.current || runningActionRef.current || rows.length === 0) return;
+      activateRow(rows[active] ?? rows[0], active >= 0 ? active : 0);
     }
   };
 
@@ -331,18 +494,23 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
     if (loading) metaParts.push('正在刷新');
     if (visible.length > shown.length) metaParts.push(`仅显示前 ${shown.length} 个，继续输入缩小范围`);
   }
+  if (commandsAvailable) metaParts.push(`${viewRows.length} 个视图`);
+  if (currentRepo && matchingActions.length > 0) {
+    metaParts.push(`${matchingActions.length} 个动作`);
+    if (matchingActions.length > actionRows.length) metaParts.push(`动作仅显示前 ${actionRows.length} 个，继续输入缩小范围`);
+  }
 
   const searching = query.trim().length > 0;
-  const hasList = shown.length > 0;
+  const hasList = rows.length > 0;
   const showInitialLoading = loading && entries.length === 0;
   const showLoadErrorBlock = Boolean(loadError) && entries.length === 0;
-  const showEmptyBlock = !loading && !loadError && entries.length === 0;
-  const showNoMatchBlock = !loading && !loadError && entries.length > 0 && visible.length === 0;
+  const showEmptyBlock = !loading && !loadError && entries.length === 0 && rows.length === 0;
+  const showNoMatchBlock = !loading && !loadError && entries.length > 0 && rows.length === 0;
 
   const footer = (
     <div className="qsw-foot">
       <span className="qsw-foot__group"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-      <span className="qsw-foot__group"><kbd>Enter</kbd> 打开</span>
+      <span className="qsw-foot__group"><kbd>Enter</kbd> 打开 / 执行</span>
       <span className="qsw-foot__group"><kbd>Esc</kbd> 关闭</span>
       <span className="qsw-foot__group qsw-foot__group--end"><kbd>Tab</kbd> 切换按钮</span>
     </div>
@@ -350,7 +518,7 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
 
   return (
     <Modal
-      title="切换项目"
+      title="命令面板"
       icon={<FolderGit2 size={16} aria-hidden="true" />}
       onClose={handleClose}
       size="wide"
@@ -365,13 +533,13 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
             className="qsw__input"
             type="text"
             role="combobox"
-            aria-label="搜索本地仓库"
+            aria-label="搜索项目、视图或动作"
             aria-expanded={true}
             aria-controls={LISTBOX_ID}
             aria-autocomplete="list"
             aria-haspopup="listbox"
             aria-activedescendant={active >= 0 ? optionId(active) : undefined}
-            placeholder="输入项目名或路径…"
+            placeholder="搜索项目、视图或动作…"
             value={query}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={handleInputKeyDown}
@@ -451,6 +619,22 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
           </div>
         )}
 
+        {actionError && (
+          <div className="qsw__alert" role="alert">
+            <AlertTriangle size={15} className="qsw__alert-icon" aria-hidden="true" />
+            <div className="qsw__alert-body">
+              <div className="qsw__alert-title">执行「{actionError.actionTitle}」失败</div>
+              <div className="qsw__alert-msg">{actionError.message}</div>
+              {actionError.detail && actionError.detail !== actionError.message && (
+                <details className="qsw-details">
+                  <summary>详情</summary>
+                  <pre>{actionError.detail}</pre>
+                </details>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="qsw__body">
           {showInitialLoading && (
             <div className="qsw-skeleton" aria-hidden="true">
@@ -502,64 +686,167 @@ export function QuickSwitcher({ open, currentRepo = null, onClose, onOpened }: Q
           <div
             id={LISTBOX_ID}
             role="listbox"
-            aria-label="可打开的本地仓库"
-            aria-busy={loading || undefined}
-            className={'qsw__list' + (openingPath ? ' is-busy' : '') + (!hasList ? ' is-empty' : '')}
+            aria-label="项目、视图与动作"
+            aria-busy={loading || Boolean(openingPath) || Boolean(runningAction) || undefined}
+            className={'qsw__list' + (openingPath || runningAction ? ' is-busy' : '') + (!hasList ? ' is-empty' : '')}
           >
-            {shown.map((entry, index) => {
-              const isCurrent = sameRepoPath(entry.path, currentRepo);
-              const isOpening = openingPath === entry.path;
-              const sources = entrySources(entry);
-              const isRecent = entry.lastOpened != null || sources.includes('recent');
-              const isScanned = sources.includes('discovered');
-              return (
-                <div
-                  key={entry.path}
-                  id={optionId(index)}
-                  role="option"
-                  aria-selected={index === active}
-                  aria-label={entryLabel(entry, isCurrent)}
-                  className={
-                    'qsw-row' +
-                    (index === active ? ' is-active' : '') +
-                    (isCurrent ? ' is-current' : '') +
-                    (entry.pinned ? ' is-pinned' : '') +
-                    (isOpening ? ' is-opening' : '')
-                  }
-                  onMouseMove={() => {
-                    if (!openingRef.current && active !== index) setActiveIndex(index);
-                  }}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (openingRef.current) return;
-                    setActiveIndex(index);
-                    void openEntry(entry);
-                  }}
-                >
-                  <span className="qsw-row__icon" aria-hidden="true">
-                    {entry.pinned ? <Star size={15} fill="currentColor" /> : <FolderGit2 size={15} />}
-                  </span>
-                  <span className="qsw-row__main">
-                    <span className="qsw-row__title">
-                      <span className="qsw-row__name" title={entry.name}>{entry.name}</span>
-                      {isCurrent && <span className="qsw-row__badge qsw-row__badge--current">当前</span>}
-                      {entry.pinned && <span className="qsw-row__badge qsw-row__badge--pin">置顶</span>}
-                      {isRecent && <span className="qsw-row__badge">最近</span>}
-                      {isScanned && <span className="qsw-row__badge">扫描</span>}
-                    </span>
-                    <span className="qsw-row__path" title={entry.path}>{parentPathOf(entry.path) || entry.path}</span>
-                  </span>
-                  <span className="qsw-row__state">
-                    {isOpening ? (
-                      <>
-                        <Loader2 size={13} className="qsw-spin" aria-hidden="true" />
-                        <span>正在打开…</span>
-                      </>
-                    ) : (
-                      <ChevronRight size={14} className="qsw-row__chev" aria-hidden="true" />
-                    )}
-                  </span>
+            {rows.map((row, index) => {
+              const header = index === 0 || rows[index - 1].kind !== row.kind ? (
+                <div className="qsw__section" role="presentation">
+                  {row.kind === 'repo' ? '项目' : row.kind === 'view' ? '视图' : '动作'}
                 </div>
+              ) : null;
+
+              if (row.kind === 'repo') {
+                const entry = row.entry;
+                const isCurrent = sameRepoPath(entry.path, currentRepo);
+                const isOpening = openingPath === entry.path;
+                const sources = entrySources(entry);
+                const isRecent = entry.lastOpened != null || sources.includes('recent');
+                const isScanned = sources.includes('discovered');
+                return (
+                  <Fragment key={'repo:' + entry.path}>
+                    {header}
+                    <div
+                      id={optionId(index)}
+                      role="option"
+                      aria-selected={index === active}
+                      aria-label={entryLabel(entry, isCurrent)}
+                      className={
+                        'qsw-row' +
+                        (index === active ? ' is-active' : '') +
+                        (isCurrent ? ' is-current' : '') +
+                        (entry.pinned ? ' is-pinned' : '') +
+                        (isOpening ? ' is-opening' : '')
+                      }
+                      onMouseMove={() => {
+                        if (!openingRef.current && !runningActionRef.current && active !== index) setActiveIndex(index);
+                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (openingRef.current || runningActionRef.current) return;
+                        setActiveIndex(index);
+                        void openEntry(entry);
+                      }}
+                    >
+                      <span className="qsw-row__icon" aria-hidden="true">
+                        {entry.pinned ? <Star size={15} fill="currentColor" /> : <FolderGit2 size={15} />}
+                      </span>
+                      <span className="qsw-row__main">
+                        <span className="qsw-row__title">
+                          <span className="qsw-row__name" title={entry.name}>{entry.name}</span>
+                          {isCurrent && <span className="qsw-row__badge qsw-row__badge--current">当前</span>}
+                          {entry.pinned && <span className="qsw-row__badge qsw-row__badge--pin">置顶</span>}
+                          {isRecent && <span className="qsw-row__badge">最近</span>}
+                          {isScanned && <span className="qsw-row__badge">扫描</span>}
+                        </span>
+                        <span className="qsw-row__path" title={entry.path}>{parentPathOf(entry.path) || entry.path}</span>
+                      </span>
+                      <span className="qsw-row__state">
+                        {isOpening ? (
+                          <>
+                            <Loader2 size={13} className="qsw-spin" aria-hidden="true" />
+                            <span>正在打开…</span>
+                          </>
+                        ) : (
+                          <ChevronRight size={14} className="qsw-row__chev" aria-hidden="true" />
+                        )}
+                      </span>
+                    </div>
+                  </Fragment>
+                );
+              }
+
+              if (row.kind === 'view') {
+                const Icon = row.item.icon;
+                const isCurrentView = row.active;
+                return (
+                  <Fragment key={row.item.key}>
+                    {header}
+                    <div
+                      id={optionId(index)}
+                      role="option"
+                      aria-selected={index === active}
+                      aria-label={row.item.label}
+                      className={
+                        'qsw-row qsw-row--command' +
+                        (index === active ? ' is-active' : '') +
+                        (isCurrentView ? ' is-current' : '')
+                      }
+                      onMouseMove={() => {
+                        if (!openingRef.current && !runningActionRef.current && active !== index) setActiveIndex(index);
+                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => activateRow(row, index)}
+                    >
+                      <span className="qsw-row__icon" aria-hidden="true"><Icon size={15} /></span>
+                      <span className="qsw-row__main">
+                        <span className="qsw-row__title">
+                          <span className="qsw-row__name">{row.item.label}</span>
+                          {isCurrentView && <span className="qsw-row__badge qsw-row__badge--current">当前</span>}
+                        </span>
+                        <span className="qsw-row__path">{row.item.hint}</span>
+                      </span>
+                      <span className="qsw-row__state">
+                        <ChevronRight size={14} className="qsw-row__chev" aria-hidden="true" />
+                      </span>
+                    </div>
+                  </Fragment>
+                );
+              }
+
+              const isRunning = runningAction === row.action.id;
+              const isDisabled = Boolean(row.disabledReason) || (runningAction !== null && !isRunning);
+              const Icon = Play;
+              return (
+                <Fragment key={'action:' + row.action.id}>
+                  {header}
+                  <div
+                    id={optionId(index)}
+                    role="option"
+                    aria-selected={index === active}
+                    aria-disabled={isDisabled || undefined}
+                    aria-label={row.action.title + (row.disabledReason ? '（' + row.disabledReason + '）' : '')}
+                    className={
+                      'qsw-row qsw-row--command' +
+                      (index === active ? ' is-active' : '') +
+                      (isDisabled ? ' is-disabled' : '') +
+                      (isRunning ? ' is-opening' : '')
+                    }
+                    onMouseMove={() => {
+                      if (!openingRef.current && !runningActionRef.current && active !== index) setActiveIndex(index);
+                    }}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (!isDisabled && !runningActionRef.current) activateRow(row, index);
+                    }}
+                  >
+                    <span className="qsw-row__icon" aria-hidden="true">
+                      {isRunning ? <Loader2 size={14} className="qsw-spin" /> : <Icon size={14} />}
+                    </span>
+                    <span className="qsw-row__main">
+                      <span className="qsw-row__title">
+                        <span className="qsw-row__name">{row.action.title}</span>
+                        {row.action.undoable && <span className="qsw-row__badge">可撤销</span>}
+                        {row.action.risk === 'destructive' && <span className="qsw-row__badge qsw-row__badge--warn">高风险</span>}
+                        {row.action.risk === 'remote' && <span className="qsw-row__badge">远端</span>}
+                      </span>
+                      <span className="qsw-row__path">
+                        {row.disabledReason || row.action.description || row.action.area}
+                      </span>
+                    </span>
+                    <span className="qsw-row__state">
+                      {isRunning ? (
+                        <>
+                          <Loader2 size={13} className="qsw-spin" aria-hidden="true" />
+                          <span>正在执行…</span>
+                        </>
+                      ) : (
+                        <ChevronRight size={14} className="qsw-row__chev" aria-hidden="true" />
+                      )}
+                    </span>
+                  </div>
+                </Fragment>
               );
             })}
           </div>

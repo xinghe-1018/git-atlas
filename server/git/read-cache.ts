@@ -45,6 +45,13 @@ export function cacheSet(key: string, value: unknown): void {
   }
 }
 
+/** 只探测是否存在且未过期，不改变命中/未命中计数（用于“索引已热则走索引，冷则先走快速路径”）。 */
+export function peekCache<T>(key: string): T | undefined {
+  const e = entries.get(key);
+  if (!e) return undefined;
+  return JSON.parse(e.payload) as T;
+}
+
 export function clearReadCache(): void {
   entries.clear();
   totalBytes = 0;

@@ -36,7 +36,7 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
         <button type="button" className="sm-textbtn sm-welcome__pro" onClick={onEnterPro}>专业模式</button>
       </header>
 
-      <main className="sm-welcome__inner">
+      <main className="sm-welcome__inner" id="main-content" tabIndex={-1}>
         <h1 className="sm-welcome__title">打开项目</h1>
 
         <div className="sm-welcome__actions">

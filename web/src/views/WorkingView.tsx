@@ -331,12 +331,12 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
               <button type="button" role="tab" aria-selected={!diffStaged} className={'seg__btn' + (!diffStaged ? ' is-active' : '')} disabled={!canWorkspaceTab} onClick={() => setDiffStaged(false)}>工作区</button>
               <button type="button" role="tab" aria-selected={diffStaged} className={'seg__btn' + (diffStaged ? ' is-active' : '')} disabled={!canStagedTab} onClick={() => setDiffStaged(true)}>已暂存</button>
             </div>
-            <button type="button" className="icon-btn" title="刷新状态" onClick={() => refresh()}><RefreshCw size={14} /></button>
+            <button type="button" className="icon-btn" title="刷新状态" aria-label="刷新状态" onClick={() => refresh()}><RefreshCw size={14} /></button>
           </div>
         ) : (
           <div className="wt-main__head">
             <div className="wt-main__file"><div className="wt-main__file-name" style={{ color: 'var(--muted)', fontFamily: 'var(--font)' }}>差异预览</div></div>
-            <button type="button" className="icon-btn" title="刷新状态" onClick={() => refresh()}><RefreshCw size={14} /></button>
+            <button type="button" className="icon-btn" title="刷新状态" aria-label="刷新状态" onClick={() => refresh()}><RefreshCw size={14} /></button>
           </div>
         )}
         <div className={'wt-main__body' + (diffLoading && diff ? ' is-refreshing' : '')}>
@@ -416,9 +416,9 @@ function FileRow(props: {
           <button type="button" className="btn btn--sm btn--danger" onClick={onResolve} title="解决冲突"><AlertTriangle size={12} /> 解决</button>
         ) : (
           <>
-            {onStage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onStage} title="暂存此文件（git add）">{rowBusy ? <Spinner size={12} /> : <Plus size={14} />}</button>}
-            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onUnstage} title="取消暂存（git restore --staged）">{rowBusy ? <Spinner size={12} /> : <Minus size={14} />}</button>}
-            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={actionsDisabled || rowBusy} onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'}>{rowBusy ? <Spinner size={12} /> : <Trash2 size={13} />}</button>}
+            {onStage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onStage} title="暂存此文件（git add）" aria-label={'暂存 ' + f.path}>{rowBusy ? <Spinner size={12} /> : <Plus size={14} />}</button>}
+            {onUnstage && <button type="button" className="icon-btn icon-btn--sm" disabled={actionsDisabled || rowBusy} onClick={onUnstage} title="取消暂存（git restore --staged）" aria-label={'取消暂存 ' + f.path}>{rowBusy ? <Spinner size={12} /> : <Minus size={14} />}</button>}
+            {onDiscard && <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={actionsDisabled || rowBusy} onClick={onDiscard} title={f.untracked ? '删除未跟踪文件' : '放弃更改（git restore）'} aria-label={(f.untracked ? '删除未跟踪文件 ' : '放弃更改 ') + f.path}>{rowBusy ? <Spinner size={12} /> : <Trash2 size={13} />}</button>}
           </>
         )}
       </div>

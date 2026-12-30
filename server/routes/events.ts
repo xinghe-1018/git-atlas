@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { requireRepo } from '../git/repo.ts';
 import { resolveRepoPaths } from '../git/repo-paths.ts';
+import { actorState, noteWatcherEvent } from '../git/actor.ts';
 
 /**
  * GET /api/events?repo=... —— 仓库变更事件流（SSE）。
@@ -40,7 +41,9 @@ export function registerEventRoutes(app: Express): void {
         return;
       }
       lastSent = now;
-      res.write(`event: change\ndata: {"at":${now}}\n\n`);
+      noteWatcherEvent(repo);
+      const actor = actorState(repo);
+      res.write(`event: change\ndata: {"at":${now},"version":"${actor.version}","partitions":${JSON.stringify(actor.partitions)},"watcherEvents":${actor.watcherEvents}}\n\n`);
     };
     const onChange = (_event: string, filename: string | Buffer | null) => {
       if (closed) return;

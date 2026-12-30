@@ -281,6 +281,8 @@ export interface SaveDeps {
   markers?: SaveMarkerStore;
   lockTimeoutMs?: number;
   now?: () => number;
+  /** false 时由调用方持锁（Action Registry 统一 FIFO 队列），命令本身不再二次加锁。 */
+  lock?: boolean;
 }
 
 export class SaveCommand {
@@ -288,12 +290,14 @@ export class SaveCommand {
   private readonly now: () => number;
   private readonly lockTimeoutMs?: number;
   private readonly sessions: SaveSessions;
+  private readonly useLock: boolean;
 
   constructor(deps: SaveDeps = {}) {
     this.markers = deps.markers ?? new SaveMarkerStore();
     this.now = deps.now ?? (() => Date.now());
     this.lockTimeoutMs = deps.lockTimeoutMs;
     this.sessions = deps.sessions ?? { freshSnapshot };
+    this.useLock = deps.lock !== false;
   }
 
   private snapshot(repo: string): Promise<WorktreeStatus> {
@@ -312,6 +316,7 @@ export class SaveCommand {
     const repo = input.repo;
     if (typeof repo !== 'string' || repo.trim() === '') throw badRequest('缺少 repo 参数（仓库路径）');
     const timeoutMs = this.lockTimeoutMs ?? saveLockTimeoutMs();
+    if (!this.useLock) return this.executeLocked(input, repo);
     return withRepoLock(repo, () => this.executeLocked(input, repo), timeoutMs);
   }
 
@@ -475,11 +480,13 @@ export class UndoSaveCommand {
   private readonly markers: SaveMarkerStore;
   private readonly lockTimeoutMs?: number;
   private readonly sessions: SaveSessions;
+  private readonly useLock: boolean;
 
   constructor(deps: SaveDeps = {}) {
     this.markers = deps.markers ?? new SaveMarkerStore();
     this.lockTimeoutMs = deps.lockTimeoutMs;
     this.sessions = deps.sessions ?? { freshSnapshot };
+    this.useLock = deps.lock !== false;
   }
 
   private snapshot(repo: string): Promise<WorktreeStatus> {
@@ -494,6 +501,7 @@ export class UndoSaveCommand {
     if (!/^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/.test(rawSha)) throw badRequest('无效的 sha 参数');
     const sha = rawSha.toLowerCase();
     const timeoutMs = this.lockTimeoutMs ?? saveLockTimeoutMs();
+    if (!this.useLock) return this.executeLocked(input, repo, sha);
     return withRepoLock(repo, () => this.executeLocked(input, repo, sha), timeoutMs);
   }
 

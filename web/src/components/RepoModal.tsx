@@ -174,7 +174,7 @@ function FsBrowser({ fs, loading, onEnter, onUp, onPick }: {
   return (
     <div className="fs-browser">
       <div className="fs-browser__head">
-        <button type="button" className="icon-btn icon-btn--sm" title="上一级目录" disabled={!fs?.parent || loading} onClick={onUp}><ArrowUp size={13} /></button>
+            <button type="button" className="icon-btn icon-btn--sm" title="上一级目录" aria-label="上一级目录" disabled={!fs?.parent || loading} onClick={onUp}><ArrowUp size={13} /></button>
         <span className="fs-browser__path" title={fs?.path}>{fs?.path || '…'}</span>
         {fs?.isRepo && <span className="badge badge--green"><GitBranch size={10} /> 这是一个 Git 仓库</span>}
         {loading && <Spinner size={12} />}

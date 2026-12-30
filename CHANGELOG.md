@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### Added
+- 动作注册表与统一写内核：`shared/actions.ts` 定义 47+ 动作元数据（id / 区域 / 风险 / 是否可撤销 / 参数），`POST /api/actions/:id` 经 `runAction` 统一加锁执行，旧 POST 写路由委托同一实现；支持 `expectedHead` / `expectedBranch` / `expectedVersion` 前置校验（不匹配 409 `STALE_STATE`）与 `clientRequestId` 幂等回放；`GET /api/actions` 供命令面板使用。
+- 操作记录与撤销：`GET /api/oplog`、`POST /api/oplog/undo`、`DELETE /api/oplog` 与 `undo-last` 动作；JSONL 持久化、参数/输出脱敏；破坏性动作执行前保存 WIP 救援快照；15+ 动作撤销矩阵（暂存/丢弃/清理/保存/提交/分支新建切换改名删除/标签/合并/拣选/还原/变基/拉取/重置/储藏/工作树/二分）；已推送保存等明确 `NOT_UNDOABLE`。新增 `tests/actions.test.ts`。
+- 游标分页提交历史：`GET /api/history/log` 支持 `before=<sha>` 并返回 `nextCursor`（无重漏翻页）；全量 log 索引（按仓库状态签名缓存）让无 ref 的 search / author / path 查询 0 次 git spawn，并同时检索提交正文；`--follow` 文件历史保留。
+- 前端 QueryClient（`web/src/lib/query.ts` + `useQuery`）：SWR、AbortController、请求序号防乱序、并发去重、前缀/单键失效、150 条 / 3MB LRU；已接入历史视图（log / 详情 / 文件 diff / blame）与项目数据视图；`tests/query.test.ts`。
+- URL hash 路由（`#/simple?repo=…`、`#/pro?repo=…&view=…&ref=…&path=…`）支持刷新恢复、前进后退与非法地址回退；localStorage 模式/仓库偏好保留。ErrorBoundary 包裹专业视图与极简容器，新增跳转到主内容链接与图标按钮 aria-label。
+- 命令面板升级：除项目切换外新增视图跳转与动作执行分区；极简模式只暴露低风险子集（save / remote-fetch / remote-pull / remote-push / undo-save / undo-last / branch-create / stash-push），带必填参数的动作显示禁用原因。
+- 历史视图 blame 改为固定行高虚拟列表（只渲染可见行与缓冲行，支持横向滚动）；修复日期列宽度不足导致换行重叠。
+- RepoActor 分区版本（status / refs / ops / logHead / meta）与 `GET /api/repo/partitions`；SSE change 事件带 `version` 与分区。
+- Phase 3：持久 `git cat-file --batch` 进程池（`GIT_ATLAS_CATFILE=1` 启用，默认一次性调用；超时/崩溃重启、字节上限、退出清理；`readObject` 接口与测试）；只读 commit-graph 检测并在 log 中进程内强制启用；全盘扫描目录指纹增量缓存（默认开启，`GIT_ATLAS_SCAN_INCREMENTAL=0` 关闭，损坏/版本不符/失败自动回退全扫）。
 - 性能与稳定性改造（见 `docs/PERFORMANCE-REDESIGN.md`）：只读查询缓存（仓库状态签名 key、不可变提交详情按 SHA 缓存、single-flight、失败不缓存、64MB 字节预算 LRU，`GIT_ATLAS_CACHE_BYTES` 可调）与 `GET /api/cache/stats`。
 - 大 diff / 大 blame 渐进披露：DiffView 默认只渲染前 240 行（每次再显示 480 行或全部），暂存块按钮仍在块头；`GET /api/history/blame` 新增 `offset` / `limit` 窗口参数（服务端 `git blame -L` 只输出有界窗口并返回 `hasMore`），历史视图追溯默认取前 300 行、可继续加载 500 行或全部。
 - 新增 `tsconfig.server.json` 与 `npm run typecheck` / `npm run verify`（Web+Server 类型检查、构建、全量测试）。
@@ -30,6 +39,7 @@
 - 极简分支面板：切换 / 搜索 / 新建并切换分支；有未保存修改时提供「先保存再切换 / 暂存改动再切换 / 取消」，暂存后提示已放进暂存箱。
 
 ### Changed
+- 写路由统一委托 Action Registry；命令面板标题改为「命令面板」，同时承载项目、视图与动作。
 - 欢迎页新增第四个入口「从 GitHub 导入」；专业模式「打开仓库」弹窗也接入本机仓库目录面板，并精简其中的说明文字。
 - 网络类 Git 操作（克隆 / 拉取 / 推送 / 标签 / 子模块）自动走代理：已有代理环境变量时优先使用，否则在 Windows 上读取系统代理（如 `127.0.0.1:7890`）并注入 git 子进程，修复令牌已登录但导入仍报 `Recv failure: Connection reset` 的问题。
 - 仓库目录全盘扫描结果会随扫描进度流式出现；扫描任务改为全局后台任务，离开欢迎页后继续完成并自动合并。
@@ -40,6 +50,7 @@
 - 极简工作台改为紧凑单屏信息架构：顶栏承载项目 / 分支 / 同步 / 刷新 / 更多，主区由状态行、单行保存、版本时间线与内联详情组成，同步与更多不再占用底部标签栏。
 
 ### Fixed
+- 修复历史视图 blame 日期列宽不足（16 字符时间戳换行）导致相邻行文字重叠的问题。
 - 修复交互式变基在冲突后继续时自定义 reword / squash 消息错位或被原始消息覆盖的问题（消息编辑器按被编辑的原始说明匹配事件，commit 注释不参与匹配）。
 - 修复解决冲突后 `both` 仍按 UTF-8 写出导致 GBK 文本丢失、以及 GBK 文本被误判为二进制的问题（严格 UTF-8 解码失败时回退 GB18030，NUL 仍判二进制）。
 - 修复并发写同一仓库时快照 / 提交互相踩踏、部分 POST 路由未加仓库锁的问题。

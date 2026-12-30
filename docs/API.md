@@ -16,9 +16,12 @@
 - `GET /api/health` → `{ ok: true, name: "git-atlas", version: string, hasWeb: boolean }`
 - `GET /api/journal?limit=200&repo=?` → `{ entries: JournalEntry[] }`（最新在前；可按 repo 过滤）
 - `DELETE /api/journal` → `{ ok: true }`
-- `GET /api/events?repo=` → SSE 流（`text/event-stream`）：`event: change` 带 `{ at }`，工作区或 `.git` 状态变化时推送（约 180ms 防抖、250ms 最小间隔）；`initial: connected` 与 20 秒一次的 `: ping` 保活。前端用它替代纯轮询，同时保留 12 秒轮询作为回退。
+- `GET /api/events?repo=` → SSE 流（`text/event-stream`）：`event: change` 带 `{ at, version, partitions, watcherEvents }`，工作区或 `.git` 状态变化时推送（约 180ms 防抖、250ms 最小间隔）；`version` 为 RepoActor 当前分区版本，可回传 `expectedVersion`；`initial: connected` 与 20 秒一次的 `: ping` 保活。前端用它替代纯轮询，同时保留 12 秒轮询作为回退。
+- `GET /api/repo/partitions?repo=` → `{ repo, version, partitions: { status, refs, ops, logHead, meta }, updatedAt, watcherEvents }`（只读；供诊断与前置版本校验）。
+- 读取加速开关（默认安全）：`GIT_ATLAS_CATFILE=1` 启用常驻 `git cat-file --batch` 进程池（`readObject` 接口；默认关闭走一次性调用）；仓库存在 commit-graph 时 log 自动只读启用（不写 config / 不修改 graph）；`GIT_ATLAS_SCAN_INCREMENTAL=0` 关闭全盘扫描增量指纹缓存。
 - `GET /api/cache/stats` → `{ entries, bytes, maxBytes, hits, misses, evictions, hitRate }`（只读缓存状态；`no-store`；`GIT_ATLAS_CACHE_BYTES` 可覆盖默认 64MB）。
 - 只读查询（log、提交详情、diff、blame、file history）使用带仓库状态签名的内存缓存，同一 key 的并发请求 single-flight，失败不缓存；提交详情 / 文件 diff 按不可变 SHA 缓存，不随工作区变化失效。
+- 写入动作统一经 `POST /api/actions/:id` → `server/git/actions.ts` 的 `runAction`：仓库写锁、`expectedHead`/`expectedBranch`/`expectedVersion` 前置校验（不匹配 409 `STALE_STATE`）、`clientRequestId` 幂等回放（同 id 同参返回首次结果，同 id 不同参 409）、操作前后状态捕获（head/branch/indexTree/refs/stash）与 oplog。旧 POST 写路由委托同一实现。
 
 ## 仓库管理
 - `GET /api/repos` → `ReposResponse { recent: RecentRepo[], pinned: PinnedRepo[] }`
@@ -69,8 +72,9 @@
 - `POST /api/worktree/commit { repo, message, amend?, signoff?, allowEmpty?, noVerify? }` → `{ sha, subject, output }`
 
 ## 历史 History
-- `GET /api/history/log?repo=&limit=100&skip=0&ref=&search=&author=&path=` → `LogResult`
-  - 默认 `git log --all --date-order`（图视图用）；给 `ref` 则从该 ref 起；`search` → `--grep -i --fixed-strings`；`author` → `--author`；`path` → `-- <path>`。
+- `GET /api/history/log?repo=&limit=100&skip=0&before=&ref=&search=&author=&path=&follow=` → `LogResult`（`nextCursor` 为下一页游标；`hasMore=false` 时为 `null`）
+  - 游标分页：把上一页的 `nextCursor` 作为 `before` 传入即可继续，不依赖 `skip`（`before` 忽略 `ref`/`follow`）；`ref` 非空时从该 ref 起。
+  - 不带 `ref` 且非 `follow` 的过滤查询（`search`/`author`/`path`）走全量 log 索引（`server/git/log-index.ts`，按仓库状态签名缓存；`search` 同时匹配标题与正文、`path` 匹配变更文件路径或目录前缀），命中后 0 次 git spawn；已热索引的普通无 ref 分页也走索引。其余情况用 `git log --all --date-order` 并可由 `--grep -i --fixed-strings` / `--author` / `-- <path>` 过滤。
   - `%x00` 字段分隔：sha、parents、authorName、authorEmail、authorDate ISO、subject、refs(%D)。
   - refs 解析 `%D`：`HEAD -> main`→ head+branch；`origin/main`→ remote；`tag: v1`→ tag。
 - `GET /api/history/commit?repo=&sha=` → `CommitDetail`（`git show --format=... --numstat --name-status --patch` 或分多次；`files` 含每文件增删行数；`diff` 为 unified 文本；合并提交 `git show -m --first-parent` 取第一父 diff 或 `--cc` 均可，保证有内容即可）
@@ -146,7 +150,17 @@
   - `GET /api/advanced/clean-preview?repo=` → `{ files: string[], dirs: string[] }`（`git clean -nd` 解析）
   - `POST /api/advanced/clean { repo, includeIgnored?, paths? }` → `OpResult`（`git clean -fd [-x] [-- paths]`）
 
+## 动作注册表与操作记录
+- `GET /api/actions?repo=` → `{ actions: ActionDef[] }`（共享定义在 `shared/actions.ts`，含 47+ 个动作与 `undo-last`；每个动作有 id/area/title/risk/undoable/params）。
+- `POST /api/actions/:id { repo, clientRequestId?, expectedHead?, expectedBranch?, expectedVersion?, ...参数 }` → 动作结果（save 仍返回 `SaveResult`；冲突/不可撤销等返回对应 409/422 错误码）。`undo-last` 在进入外层锁前单独执行 `undoLast`。
+- `GET /api/oplog?repo=&limit=100` → `{ entries: OplogEntry[], lastUndoableId }`（`no-store`；每项含 before/after 状态、`undoable`、`inverse`、`undone`；参数与输出已脱敏）。
+- `POST /api/oplog/undo { repo, opId? }` → `{ ok, undone, entry, status }`（省略 `opId` 撤销最近一条可撤销记录；`undo-last` 动作等价）。
+- `DELETE /api/oplog?repo=` → `{ ok, removed }`（清空该仓库操作记录）。
+- 撤销矩阵（15+）：stage/unstage/stage-hunk（恢复 index 树）、discard/clean（工作区救援快照 WIP）、save/undo-save/commit、branch-create/checkout/delete/rename、tag-create/delete、merge/cherry-pick/revert/rebase/rebase-interactive/pull（冲突时 abort，否则回滚到操作前状态）、branch-reset、stash-push/drop、worktree-add、bisect-start。`undoable:false` 的动作（fetch/push/远端/子模块/冲突解决等）明确返回 `NOT_UNDOABLE`。
+
 ## 前端路由/视图
 - **极简模式（默认）**：单屏工作台（项目 / 分支 / 同步 / 刷新 / 更多；状态 + 单行保存 + 版本时间线）；`localStorage` 键 `gitatlas.mode`（`simple` | `pro`）。
 - **专业模式**：工作台(working) · 历史(history) · 分支(branches) · 远程(remotes) · 标签(tags) · 储藏(stash) · 冲突(conflicts) · 高级(tools) · 命令日志(journal)；侧栏底部可返回极简模式。
-- 全局快捷键：`Ctrl+K` / `Cmd+K` 打开快速切换面板（搜索并打开本机项目）。
+- **URL hash 路由**：`#/simple?repo=<路径>`、`#/pro?repo=<路径>&view=<view>&ref=<ref>&path=<文件>`；启动时从 hash 恢复，切换项目/视图时用 `pushState`/`replaceState` 同步，支持前进后退；hash 无效或仓库不可用时回退到欢迎页并 `replaceState`。localStorage 的 `gitatlas.mode` / `gitatlas.repo` 仍保留。
+- 全局快捷键 `Ctrl+K` / `Cmd+K` 打开命令面板：搜索并打开项目、跳转专业视图（极简模式仅工作台/项目数据）、执行动作注册表中的动作。极简模式只显示低风险子集（save / remote-fetch / remote-pull / remote-push / undo-save / undo-last / branch-create / stash-push）；带必填参数的动作在面板中禁用并显示需要的参数。
+- 历史视图：提交列表读取走 `QueryClient`（SWR + Abort + 请求序号 + 去重 + 前缀失效），blame 使用固定行高虚拟列表；大 diff 仍为渐进渲染。

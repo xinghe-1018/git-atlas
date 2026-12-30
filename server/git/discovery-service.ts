@@ -327,6 +327,8 @@ export class RepoDiscoveryService {
         mode: job.mode,
         ...(job.scope === 'all' ? { limits: SCAN_LIMITS_ALL, maxDepthLimit: MAX_SCAN_DEPTH_ALL } : {}),
         ...(this.homeDir !== undefined ? { homeDir: this.homeDir } : {}),
+        // 生产路径默认增量（目录指纹缓存）；GIT_ATLAS_SCAN_INCREMENTAL=0 关闭（scanner 在 env=0 时强制回退全量）。
+        incremental: process.env.GIT_ATLAS_SCAN_INCREMENTAL !== '0',
         signal: job.abort.signal,
         onUpdate: (p) => {
           if (job.state.status !== 'running') return;

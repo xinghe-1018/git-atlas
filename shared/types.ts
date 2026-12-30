@@ -65,6 +65,10 @@ export interface WorktreeStatus {
   clean: boolean;
   /** 快照内容指纹；轮询时未变化即可跳过重渲染。 */
   revision?: string;
+  /** RepoActor 分区版本向量指纹（expectedVersion 前置条件与 SSE 失效使用）。 */
+  actorVersion?: string;
+  /** 各可变分区的单调版本号。 */
+  partitions?: { status: number; refs: number; ops: number; logHead: number; meta: number };
 }
 
 export interface DiffResult {
@@ -111,7 +115,7 @@ export interface CommitDetail extends CommitSummary {
 }
 
 export interface LogQuery { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string }
-export interface LogResult { commits: CommitSummary[]; hasMore: boolean; headSha: string | null }
+export interface LogResult { commits: CommitSummary[]; hasMore: boolean; headSha: string | null; nextCursor?: string | null }
 
 // ---------- branches ----------
 export interface BranchInfo {

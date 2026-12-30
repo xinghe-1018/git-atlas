@@ -7,6 +7,7 @@ import {
   type RepoPaths,
 } from './repo-paths.ts';
 import { repoVersion } from './repo-version.ts';
+import { actorState, invalidateActor } from './actor.ts';
 import { rawStatus, type ParsedStatus } from './status.ts';
 import { badRequest } from '../errors.ts';
 import type { OperationState, RemoteInfo, RepoInfo, WorktreeStatus } from '../../shared/types.ts';
@@ -95,6 +96,8 @@ async function resolveSession(repo: string): Promise<Session> {
     const sig = stateSignature(s.paths);
     if (sig !== s.sig) {
       s.sig = sig; s.meta = null; s.snap = null;
+      // 外部 git 命令（不经 runGit）改动 HEAD/index/引用/操作态：递增对应分区版本。
+      invalidateActor(p, ['status', 'refs', 'ops', 'logHead', 'meta']);
     }
     return s;
   }
@@ -274,7 +277,8 @@ export async function getSnapshot(repo: string, opts: SnapshotOptions = {}): Pro
     const revision = createHash('sha1').update(JSON.stringify({ info, files, counts, clean })).digest('hex');
     const value: WorktreeStatus = { repo: info, files, counts, clean, revision };
     session.snap = { at: Date.now(), version, value };
-    return value;
+    const actor = actorState(top);
+    return { ...value, actorVersion: actor.version, partitions: actor.partitions };
   };
 
   if (!forceStatus) {

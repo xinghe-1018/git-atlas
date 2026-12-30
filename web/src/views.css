@@ -101,12 +101,12 @@
 .code-panel__head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11.5px; color: var(--text-2); position: sticky; top: 0; z-index: 3; }
 .code-panel__head .flex1 { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.blame { font-family: var(--mono); font-size: 11.5px; overflow-x: auto; }
-.blame__row { display: flex; min-width: max-content; border-bottom: 1px solid color-mix(in srgb, var(--text) 5%, transparent); }
+.blame { font-family: var(--mono); font-size: 11.5px; overflow: auto; max-height: min(56vh, 520px); border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); }
+.blame__row { display: flex; align-items: center; height: 22px; min-width: max-content; border-bottom: 1px solid color-mix(in srgb, var(--text) 5%, transparent); }
 .blame__row:hover { background: var(--hover); }
 .blame__sha { width: 68px; flex: none; padding: 1px 8px; color: var(--muted); }
 .blame__author { width: 110px; flex: none; padding: 1px 8px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.blame__date { width: 86px; flex: none; padding: 1px 8px; color: var(--faint); }
+.blame__date { width: 132px; flex: none; padding: 1px 8px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .blame__no { width: 40px; flex: none; padding: 1px 8px; text-align: right; color: var(--faint); }
 .blame__text { flex: 1; padding: 1px 10px 1px 6px; white-space: pre; color: var(--text); }
 

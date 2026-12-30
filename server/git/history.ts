@@ -5,6 +5,8 @@ import { normalizeRelPath } from './worktree.ts';
 import { normPath } from './repo-paths.ts';
 import { cachedLoad, cacheKey } from './read-cache.ts';
 import { repoStateSignature } from './session.ts';
+import { getLogIndex, peekLogIndex, queryLogIndex } from './log-index.ts';
+import { detectCommitGraph, runLogWithCommitGraph } from './commit-graph.ts';
 import type { BlameLine, CommitDetail, CommitFile, CommitSummary, LogResult, RefLabel } from '../../shared/types.ts';
 
 const FIELD = '\x00';
@@ -66,9 +68,21 @@ function parseLogRecords(stdout: string): CommitSummary[] {
   return commits;
 }
 
-export interface LogArgs { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string; follow?: boolean }
+export interface LogArgs { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string; follow?: boolean; before?: string }
 
 export async function getLog(repo: string, q: LogArgs): Promise<LogResult> {
+  // 过滤查询（搜索/作者/路径）走全量历史索引：首次懒建一次 git log，之后 0 spawn；带 ref 或 --follow 时仍走 git。
+  const hasRef = !!(q.ref && q.ref.trim() && q.ref !== 'all');
+  const filtered = !!(q.search?.trim() || q.author?.trim() || q.path?.trim());
+  if (!hasRef && !q.follow && filtered) {
+    const index = await getLogIndex(repo);
+    return queryLogIndex(index, q);
+  }
+  // 索引已热时，普通分页也直接读索引（同一份全量视图，翻页一致且无 spawn）。
+  if (!hasRef && !q.follow) {
+    const warm = peekLogIndex(repo);
+    if (warm) return queryLogIndex(warm, q);
+  }
   // 读缓存：key = 仓库引用状态签名 + 查询参数；写入/外部 git 改引用后签名变化自动 miss。
   const key = cacheKey(['log', normPath(repo), repoStateSignature(repo), q]);
   return cachedLoad(key, () => getLogUncached(repo, q));
@@ -76,10 +90,14 @@ export async function getLog(repo: string, q: LogArgs): Promise<LogResult> {
 
 async function getLogUncached(repo: string, q: LogArgs): Promise<LogResult> {
   const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 1000);
-  const skip = Math.max(Number(q.skip) || 0, 0);
+  // 游标分页：before=<sha> 时直接以该提交为起点并跳过它本身（避免深 skip 重走），保留 skip 兼容旧调用。
+  const before = typeof q.before === 'string' && /^[0-9a-fA-F]{7,64}$/.test(q.before.trim()) ? q.before.trim() : null;
+  const skip = before ? 1 : Math.max(Number(q.skip) || 0, 0);
   const args: string[] = ['log', '--date-order', '--no-color', '--decorate=full', `--max-count=${limit + 1}`, `--skip=${skip}`, LOG_FORMAT];
-  if (q.follow) args.push('--follow');
-  if (q.ref && q.ref.trim() && q.ref !== 'all') {
+  if (q.follow && !before) args.push('--follow');
+  if (before) {
+    args.push(safeRef(before, 'before'));
+  } else if (q.ref && q.ref.trim() && q.ref !== 'all') {
     args.push(safeRef(q.ref, 'ref'));
   } else {
     // --all 会把 refs/stash 及其内部 index/untracked 提交也算进历史；时间线只应出现用户保存的记录。
@@ -94,7 +112,11 @@ async function getLogUncached(repo: string, q: LogArgs): Promise<LogResult> {
   if (q.path && q.path.trim()) {
     args.push('--', normalizeRelPath(q.path));
   }
-  const r = await runGit(repo, args);
+  // 只读探测：仓库已有 commit-graph 时强制在本次进程内启用（不写 config / graph），加速长历史遍历。
+  const graph = await detectCommitGraph(repo);
+  const r = graph.present
+    ? await runLogWithCommitGraph(repo, args.slice(1), { useCommitGraph: 'on' })
+    : await runGit(repo, args);
   if (r.code !== 0) {
     if (/does not have any commits|unknown revision|bad revision|ambiguous argument/i.test(r.stderr) && /does not have any commits/i.test(r.stderr)) {
       return { commits: [], hasMore: false, headSha: null };
@@ -112,7 +134,8 @@ async function getLogUncached(repo: string, q: LogArgs): Promise<LogResult> {
     const headOut = await runGit(repo, ['rev-parse', '--verify', '-q', 'HEAD'], { silent: true });
     headSha = headOut.code === 0 ? headOut.stdout.trim() : null;
   }
-  return { commits, hasMore: all.length > limit, headSha };
+  const hasMore = all.length > limit;
+  return { commits, hasMore, headSha, nextCursor: hasMore ? commits[commits.length - 1].sha : null };
 }
 
 function diffTreeBaseArgs(sha: string, parents: string[]): string[] {

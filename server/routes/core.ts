@@ -4,13 +4,11 @@ import { HttpError, badRequest } from '../errors.ts';
 import {
   requireRepo, openRepoWithStatus, initRepo, cloneRepo, fsList, requireString, normPath, repoInfo,
 } from '../git/repo.ts';
-import {
-  getWorktreeStatus, getDiff, stagePaths, unstagePaths, discardPaths, stageHunk, commitChanges,
-} from '../git/worktree.ts';
+import { getWorktreeStatus, getDiff } from '../git/worktree.ts';
 import { getLog, getCommitDetail, getFileDiff, getBlame } from '../git/history.ts';
 import { getJournal, getJournalEntry, clearJournal } from '../git/exec.ts';
 import { getSnapshot } from '../git/session.ts';
-import { withRepoLock } from '../git/save-pipeline.ts';
+import { runAction } from '../git/actions.ts';
 import type { JournalEntry, JournalSummaryEntry } from '../../shared/types.ts';
 
 const JOURNAL_SUMMARY_OUTPUT = 200;
@@ -98,28 +96,23 @@ export function registerCoreRoutes(app: express.Express): void {
   });
 
   app.post('/api/worktree/stage', async (req, res) => {
-    const repo = await requireRepo(req.body?.repo);
-    res.json(await withRepoLock(repo, () => stagePaths(repo, req.body?.paths)));
+    res.json(await runAction(await requireRepo(req.body?.repo), 'stage', req.body || {}));
   });
 
   app.post('/api/worktree/unstage', async (req, res) => {
-    const repo = await requireRepo(req.body?.repo);
-    res.json(await unstagePaths(repo, req.body?.paths));
+    res.json(await runAction(await requireRepo(req.body?.repo), 'unstage', req.body || {}));
   });
 
   app.post('/api/worktree/discard', async (req, res) => {
-    const repo = await requireRepo(req.body?.repo);
-    res.json(await discardPaths(repo, req.body?.paths));
+    res.json(await runAction(await requireRepo(req.body?.repo), 'discard', req.body || {}));
   });
 
   app.post('/api/worktree/stage-hunk', async (req, res) => {
-    const repo = await requireRepo(req.body?.repo);
-    res.json(await withRepoLock(repo, () => stageHunk(repo, { path: req.body?.path, hunkIndex: req.body?.hunkIndex, staged: req.body?.staged })));
+    res.json(await runAction(await requireRepo(req.body?.repo), 'stage-hunk', req.body || {}));
   });
 
   app.post('/api/worktree/commit', async (req, res) => {
-    const repo = await requireRepo(req.body?.repo);
-    res.json(await commitChanges(repo, req.body || {}));
+    res.json(await runAction(await requireRepo(req.body?.repo), 'commit', req.body || {}));
   });
 
   // ---- history ----
@@ -132,6 +125,7 @@ export function registerCoreRoutes(app: express.Express): void {
       search: q(req, 'search'),
       author: q(req, 'author'),
       path: q(req, 'path'),
+      before: q(req, 'before'),
     }));
   });
 

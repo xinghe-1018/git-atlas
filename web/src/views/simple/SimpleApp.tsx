@@ -7,6 +7,7 @@ import {
 import { api } from '../../api';
 import type { ViewKey } from '../../view-types';
 import { Menu } from '../../components/Menu';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { SmLogo } from './SmLogo';
 import { SmError } from './SmError';
 import { SimpleComposer } from './SimpleComposer';
@@ -21,7 +22,7 @@ const InsightsView = lazy(() => import('../InsightsView').then((m) => ({ default
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
-export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, initialInsights, onInsightsConsumed }: {
+export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, initialInsights, onInsightsConsumed, insightsOpen: insightsControlled, onInsightsChange }: {
   repo: string;
   info: RepoInfo;
   status: WorktreeStatus | null;
@@ -31,6 +32,9 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   onEnterPro: (view?: ViewKey) => void;
   initialInsights?: boolean;
   onInsightsConsumed?: () => void;
+  /** Controlled by the URL route when provided; local state remains the fallback. */
+  insightsOpen?: boolean;
+  onInsightsChange?: (open: boolean) => void;
 }) {
   const [branchOpen, setBranchOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -39,7 +43,12 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<PlainError | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [insightsOpen, setInsightsOpen] = useState(!!initialInsights);
+  const [localInsights, setLocalInsights] = useState(!!initialInsights);
+  const insightsOpen = insightsControlled ?? localInsights;
+  const setInsightsOpen = (open: boolean) => {
+    setLocalInsights(open);
+    onInsightsChange?.(open);
+  };
   const refreshTimer = useRef<number | null>(null);
   const draftScopeRef = useRef(repo + '\0' + (info.branch || ''));
 
@@ -315,7 +324,8 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
         </div>
       </header>
 
-      <main className="sm-main" id="sm-main">
+      <main className="sm-main" id="sm-main" tabIndex={-1}>
+        <ErrorBoundary resetKey={`${repo}:${info.branch ?? ''}:${insightsOpen ? 'insights' : 'main'}`}>
         <div className="sm-container">
           {insightsOpen ? (
             <Suspense fallback={<div className="sm-loading sm-loading--page"><Loader2 size={14} className="sm-spin" /> 正在加载…</div>}>
@@ -345,6 +355,7 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
           </>
           )}
         </div>
+        </ErrorBoundary>
       </main>
 
       {branchOpen && !info.detached && !info.operation && info.branch && (

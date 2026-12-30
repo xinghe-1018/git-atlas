@@ -146,7 +146,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
         <div className="divider" />
         <div className="card__head" style={{ paddingBottom: 8 }}>
           <div className="card__title"><Layers size={15} /> 储藏列表 <span className="badge badge--muted">{list.length}</span></div>
-          <button type="button" className="icon-btn icon-btn--sm" title="刷新" onClick={() => { refresh(); void load(); }}><RefreshCw size={13} /></button>
+          <button type="button" className="icon-btn icon-btn--sm" title="刷新" aria-label="刷新储藏" onClick={() => { refresh(); void load(); }}><RefreshCw size={13} /></button>
         </div>
         <div className="hist-list__scroll">
           {loading && !stashes ? (
@@ -176,7 +176,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
                     {busyRow && <Spinner size={13} />}
                     <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => void applyStash(s, false)} title="git stash apply（保留储藏）"><ArchiveRestore size={13} /> 应用</button>
                     <button type="button" className="btn btn--sm btn--primary" disabled={busy !== null} onClick={() => void applyStash(s, true)} title="git stash pop（应用并移除）"><ArrowUpFromLine size={13} /> 弹出</button>
-                    <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={busy !== null} onClick={() => void dropStash(s)} title="git stash drop（永久删除）"><Trash2 size={13} /></button>
+                    <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" disabled={busy !== null} onClick={() => void dropStash(s)} title="git stash drop（永久删除）" aria-label={'删除储藏 ' + (s.message || s.sha.slice(0, 7))}><Trash2 size={13} /></button>
                   </div>
                 </div>
               );

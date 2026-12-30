@@ -1,11 +1,6 @@
 import type express from 'express';
 import { requireRepo } from '../git/repo.ts';
-import { SaveCommand, SaveMarkerStore, UndoSaveCommand } from '../git/save-pipeline.ts';
-import type { SaveInput, UndoSaveInput } from '../../shared/types.ts';
-
-const markers = new SaveMarkerStore();
-const saveCommand = new SaveCommand({ markers });
-const undoCommand = new UndoSaveCommand({ markers });
+import { runAction } from '../git/actions.ts';
 
 function bodyOf(req: express.Request): Record<string, unknown> {
   const b = req.body;
@@ -13,17 +8,16 @@ function bodyOf(req: express.Request): Record<string, unknown> {
 }
 
 export function registerSaveRoutes(app: express.Express): void {
+  // 保存/撤销保存与其它动作共用同一把每仓库 FIFO 锁与 oplog（SaveCommand 内部 lock:false，由 runAction 持锁）。
   app.post('/api/worktree/save', async (req, res) => {
     const body = bodyOf(req);
     const repo = await requireRepo(body.repo);
-    const input: SaveInput = { ...(body as unknown as SaveInput), repo };
-    res.json(await saveCommand.execute(input));
+    res.json(await runAction(repo, 'save', body));
   });
 
   app.post('/api/worktree/undo-save', async (req, res) => {
     const body = bodyOf(req);
     const repo = await requireRepo(body.repo);
-    const input: UndoSaveInput = { ...(body as unknown as UndoSaveInput), repo };
-    res.json(await undoCommand.execute(input));
+    res.json(await runAction(repo, 'undo-save', body));
   });
 }

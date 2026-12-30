@@ -121,6 +121,11 @@ git-atlas/
 │  │  ├─ history.ts        # log、commit 详情、blame、file history 等
 │  │  ├─ worktree.ts       # 工作区状态、diff、暂存/提交/丢弃、clean
 │  │  ├─ ops.ts            # 分支、远程、标签、储藏、冲突、变基、bisect、reflog…
+│  │  ├─ actions.ts        # 动作注册表执行内核：前置校验、幂等、写锁、oplog、WIP 救援、撤销矩阵
+│  │  ├─ actor.ts          # 仓库分区版本（status / refs / ops / logHead / meta）
+│  │  ├─ log-index.ts      # 提交历史索引（游标分页与无 ref 查询免 git 调用）
+│  │  ├─ catfile.ts        # 持久 git cat-file --batch 进程池（GIT_ATLAS_CATFILE=1 启用）
+│  │  ├─ commit-graph.ts   # 只读 commit-graph 检测与 log 启用
 │  │  ├─ save-pipeline.ts  # 原子保存 / 撤销保存 / 保存并推送
 │  │  ├─ catalog.ts        # 本机仓库目录（最近 / 固定 / 发现）、固定与扫描位置
 │  │  ├─ scanner.ts        # 有界目录扫描（quick / full、排除规则、取消、缓存）
@@ -134,21 +139,23 @@ git-atlas/
 │  ├─ routes/repos.ts      # /api/repos/catalog /pin /unpin /scan…
 │  ├─ routes/github.ts     # /api/github/status /login /logout /repos /import /insights
 │  ├─ routes/save.ts       # /api/worktree/save /undo-save
+│  ├─ routes/actions.ts    # /api/actions、/api/oplog、/api/repo/partitions
 │  └─ routes/events.ts     # /api/events（SSE：工作区 / .git 变更推送）
 ├─ shared/types.ts         # 前后端共享的请求 / 响应类型契约
+├─ shared/actions.ts       # 动作注册表元数据（id / 区域 / 风险 / 可撤销 / 参数）
 ├─ web/                    # React 19 + Vite 7 前端
 │  ├─ index.html
 │  └─ src/
 │     ├─ App.tsx           # 应用外壳：仓库切换、导航、轮询、主题、操作横幅
 │     ├─ api.ts            # 类型化 API 客户端
-│     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal、QuickSwitcher、RepoCatalogPanel…
+│     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal、QuickSwitcher、RepoCatalogPanel、ErrorBoundary、VirtualList…
 │     ├─ views/            # 专业模式各视图 + InsightsView（项目数据）+ simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / GithubImportModal / 弹窗）
-│     ├─ lib/              # 提交图布局算法、格式化工具
+│     ├─ lib/              # 提交图布局算法、格式化工具、QueryClient/useQuery（SWR 缓存）、hash 路由
 │     ├─ styles.css        # 设计令牌、布局、通用组件样式
 │     ├─ views.css         # 各视图专有样式
 │     ├─ simple.css        # 极简工作台（紧凑单屏）样式
 │     └─ catalog.css / quick-switcher.css / insights.css # 仓库目录面板、快速切换与项目数据样式
-├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save / github / proxy / insights
+├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save / github / proxy / insights / actions / phase3 / query / security / catalog-perf
 ├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标
 ├─ scripts/acceptance/     # 端到端验收脚本（真实 HTTP + 临时仓库，67 项检查）
 └─ docs/                   # API 参考、体验升级大纲、调研文档（docs/research）、基准基线与原始数据
@@ -184,6 +191,9 @@ pnpm verify        # typecheck + build + 全量测试
 - `tests/github.test.ts`：GitHub 登录 / 退出、仓库列表与搜索、导入到指定目录、失败清理、令牌不落盘到仓库配置与响应；用本地 mock API 与裸仓库覆盖全链路。
 - `tests/proxy.test.ts`：Windows 注册表代理输出解析、单地址与分协议代理写法、NO_PROXY 归一化、已有代理环境变量不被覆盖。
 - `tests/insights.test.ts`：GitHub 远端 URL 解析、本机周统计解析、项目数据聚合（KPI / 语言 / 贡献者 / 周活跃 / Issue 与 PR 计数 / 发布 / 缓存）、部分接口失败降级与无远端 / API 失败回退。
+- `tests/actions.test.ts`：动作注册表元数据一致性、前置条件 STALE_STATE、clientRequestId 幂等、oplog 持久化/脱敏/WIP 救援、15+ 动作撤销矩阵与 NOT_UNDOABLE、`undo-last` 动作。
+- `tests/phase3.test.ts`：cat-file 持久进程池（读取、并发、崩溃重启、退出清理）、commit-graph 检测、增量扫描指纹缓存与回退、游标分页与历史索引。
+- `tests/query.test.ts`：QueryClient SWR 缓存、去重、防乱序、AbortController、LRU 淘汰与失效；hash 路由解析与格式化。
 
 完整跑完约需 2–3 分钟（ops / save 测试会真实执行多次克隆、推送、合并与 rebase）。仓库目录与扫描相关测试使用临时 `GIT_ATLAS_HOME`，不会污染真实的最近列表。
 
@@ -210,6 +220,13 @@ pnpm bench            # 依次运行 API 与 UI 基准
 - 当前基线中最突出的问题：启动 65 个 git 进程、刷新 67 个（`repo/info` / `worktree/status` 各重复两次）、提交详情 462KB 含未使用 diff、journal 300 条 635KB、10k 行 diff 50,970 个 DOM 节点、5k 行 blame 30,311 个 DOM 节点。
 - 基准脚本结束时会把临时夹具仓库从 3210 日常服务的“最近仓库”里移除，不影响现有工作区。
 
+## 性能与体验升级实施状态
+
+- 实施状态与验收记录见 [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md)；接口细节见 [docs/API.md](docs/API.md)。
+- 写操作统一走 `POST /api/actions/:id`；操作记录在 `GET /api/oplog`，可撤销动作经 `POST /api/oplog/undo` 或 `undo-last` 回滚（已推送的保存、合并/变基等涉及重写历史的动作按撤销矩阵拒绝）。
+- 前端用 hash 路由保存当前模式/仓库/视图，支持刷新恢复与前进后退；`Ctrl+K` 命令面板可切换项目、跳转视图、执行动作。
+- 提交历史与差异查询有服务端只读缓存（`GET /api/cache/stats` 可观测）与游标分页；blame 在前端按行虚拟化。
+
 ## 已知边界（未覆盖的 Git 能力）
 
 - 只做到 **hunk 级**暂存，不提供行级 / 交互式 `git add -p`。
@@ -219,7 +236,9 @@ pnpm bench            # 依次运行 API 与 UI 基准
 - 不提供托管平台（GitHub / GitLab / Gitee）的 PR / Issue / 评审流程，只做本地 Git 操作。
 - 子模块的添加 / 更新依赖网络与远端可达；所有远程操作使用系统 Git 的鉴权方式，失败信息会原样呈现在操作日志中。
 - 未跟踪文件在右侧只有占位提示，不提供全文预览（可先暂存后查看已暂存 diff）。
-- 大型仓库（十万级提交）的提交图使用全量 `git log` 渲染，尚未做虚拟滚动与分页。
+- 大型仓库（十万级提交）的提交图使用全量 `git log` 渲染，尚未做虚拟滚动与分页；专业历史列表为分页加载、未虚拟化。
+- 持久 cat-file 进程池默认关闭（`GIT_ATLAS_CATFILE=1` 启用），目前供接口/测试使用，尚未成为业务读取的默认路径；两阶段增量快照与跨标签页 SSE 尚未实现。
+- 命令面板不提供带必填参数动作的填参表单（显示禁用原因，需到对应视图操作）。
 
 ## 文档
 

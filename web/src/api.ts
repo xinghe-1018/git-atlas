@@ -45,15 +45,23 @@ function qs(params: Record<string, QueryValue>): string {
   return s ? '?' + s : '';
 }
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+function abortedError(): Error {
+  const err = new Error('请求已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
       method,
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw abortedError();
     throw new ApiError(0, '无法连接到 GitAtlas 服务，请确认后端已启动（默认 127.0.0.1:3210）');
   }
   if (!res.ok) {
@@ -71,14 +79,37 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   return (await res.json()) as T;
 }
 
-function get<T>(url: string, params?: Record<string, QueryValue>): Promise<T> {
-  return request<T>('GET', url + (params ? qs(params) : ''));
+function get<T>(url: string, params?: Record<string, QueryValue>, signal?: AbortSignal): Promise<T> {
+  return request<T>('GET', url + (params ? qs(params) : ''), undefined, signal);
 }
-function post<T>(url: string, body?: unknown): Promise<T> {
-  return request<T>('POST', url, body ?? {});
+function post<T>(url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  return request<T>('POST', url, body ?? {}, signal);
 }
-function del<T>(url: string): Promise<T> {
-  return request<T>('DELETE', url);
+function del<T>(url: string, signal?: AbortSignal): Promise<T> {
+  return request<T>('DELETE', url, undefined, signal);
+}
+
+export interface ActionParamDef {
+  name: string;
+  type?: string;
+  required?: boolean;
+  label?: string;
+  description?: string;
+  default?: unknown;
+}
+
+export interface ActionDef {
+  id: string;
+  area: string;
+  title: string;
+  description?: string;
+  risk?: string;
+  undoable?: boolean;
+  params?: ActionParamDef[];
+}
+
+export interface ActionListResult {
+  actions: ActionDef[];
 }
 
 export const api = {
@@ -107,8 +138,8 @@ export const api = {
   githubRepos: (query = '', page = 1) => get<GithubReposResult>('/api/github/repos', { query, page }),
   githubImport: (input: GithubImportInput) =>
     post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/github/import', input),
-  githubInsights: (repo: string, fresh = false) =>
-    get<RepoInsights>('/api/github/insights', { repo, fresh: fresh ? 1 : undefined }),
+  githubInsights: (repo: string, fresh = false, signal?: AbortSignal) =>
+    get<RepoInsights>('/api/github/insights', { repo, fresh: fresh ? 1 : undefined }, signal),
   fsList: (path?: string) => get<FsListResult>('/api/fs/list', { path }),
   repoInfo: (repo: string) => get<RepoInfo>('/api/repo/info', { repo }),
   snapshot: (repo: string, fresh = false) =>
@@ -129,14 +160,14 @@ export const api = {
   undoSave: (input: UndoSaveInput) => post<UndoSaveResult>('/api/worktree/undo-save', input),
 
   // ---- history ----
-  log: (repo: string, params: { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string } = {}) =>
-    get<LogResult>('/api/history/log', { repo, ...params }),
-  commitDetail: (repo: string, sha: string, patch = false) =>
-    get<CommitDetail>('/api/history/commit', { repo, sha, patch: patch ? 1 : undefined }),
-  fileDiff: (repo: string, sha: string, path: string) =>
-    get<{ path: string; unified: string; binary: boolean }>('/api/history/file-diff', { repo, sha, path }),
-  blame: (repo: string, path: string, rev?: string, window?: { offset?: number; limit?: number }) =>
-    get<{ lines: BlameLine[]; hasMore?: boolean }>('/api/history/blame', { repo, path, rev, ...window }),
+  log: (repo: string, params: { limit?: number; skip?: number; before?: string; ref?: string; search?: string; author?: string; path?: string } = {}, signal?: AbortSignal) =>
+    get<LogResult>('/api/history/log', { repo, ...params }, signal),
+  commitDetail: (repo: string, sha: string, patch = false, signal?: AbortSignal) =>
+    get<CommitDetail>('/api/history/commit', { repo, sha, patch: patch ? 1 : undefined }, signal),
+  fileDiff: (repo: string, sha: string, path: string, signal?: AbortSignal) =>
+    get<{ path: string; unified: string; binary: boolean }>('/api/history/file-diff', { repo, sha, path }, signal),
+  blame: (repo: string, path: string, rev?: string, window?: { offset?: number; limit?: number }, signal?: AbortSignal) =>
+    get<{ lines: BlameLine[]; hasMore?: boolean }>('/api/history/blame', { repo, path, rev, ...window }, signal),
   fileHistory: (repo: string, path: string, limit = 50) =>
     get<LogResult>('/api/history/file-history', { repo, path, limit }),
 
@@ -223,9 +254,14 @@ export const api = {
   reflog: (repo: string, limit = 200) => get<{ entries: ReflogEntry[] }>('/api/reflog', { repo, limit }),
 
   // ---- journal ----
-  journal: (repo?: string, limit = 200) => get<{ entries: JournalSummaryEntry[] }>('/api/journal', { repo, limit }),
+  journal: (repo?: string, limit = 200, signal?: AbortSignal) => get<{ entries: JournalSummaryEntry[] }>('/api/journal', { repo, limit }, signal),
   journalEntry: (id: number) => get<{ entry: JournalEntry }>('/api/journal/entry', { id }),
   clearJournal: () => request<{ ok: true }>('DELETE', '/api/journal'),
+
+  // ---- action registry (backend may be unavailable during rollout) ----
+  actions: (repo: string, signal?: AbortSignal) => get<ActionListResult>('/api/actions', { repo }, signal),
+  runAction: (id: string, body: Record<string, unknown>, signal?: AbortSignal) =>
+    post<Record<string, unknown>>('/api/actions/' + encodeURIComponent(id), body, signal),
 };
 
 /** 409 / 423 或仓库写锁：服务端返回的提示可直接展示，不拼 git 细节。 */

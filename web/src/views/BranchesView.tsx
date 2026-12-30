@@ -141,7 +141,7 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           <input className="input input--sm" placeholder="筛选分支…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="筛选分支" />
         </div>
         <span className="spacer" />
-        <button type="button" className="icon-btn" title="刷新" onClick={() => { refresh(); void load(); }}><RefreshCw size={14} /></button>
+        <button type="button" className="icon-btn" title="刷新" aria-label="刷新分支" onClick={() => { refresh(); void load(); }}><RefreshCw size={14} /></button>
         <button type="button" className="btn btn--primary btn--sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建分支</button>
       </div>
 

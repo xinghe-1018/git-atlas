@@ -351,9 +351,9 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
                       </div>
                     </div>
                     <div className="rebase-row__actions">
-                      <button type="button" className="icon-btn icon-btn--sm" title="上移" disabled={i === 0 || busy} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
-                      <button type="button" className="icon-btn icon-btn--sm" title="下移" disabled={i === steps.length - 1 || busy} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
-                      <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" title="丢弃该提交（drop）" disabled={s.action === 'drop' || busy} onClick={() => setAction(i, 'drop')}><Trash2 size={13} /></button>
+                <button type="button" className="icon-btn icon-btn--sm" title="上移" aria-label="上移提交" disabled={i === 0 || busy} onClick={() => move(i, -1)}><ArrowUp size={13} /></button>
+                <button type="button" className="icon-btn icon-btn--sm" title="下移" aria-label="下移提交" disabled={i === steps.length - 1 || busy} onClick={() => move(i, 1)}><ArrowDown size={13} /></button>
+                <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" title="丢弃该提交（drop）" aria-label="丢弃该提交" disabled={s.action === 'drop' || busy} onClick={() => setAction(i, 'drop')}><Trash2 size={13} /></button>
                     </div>
                   </div>
                 );
@@ -1167,7 +1167,7 @@ function ReflogPanel({ repo, revision, refresh }: ViewProps) {
                 <span className="reflog-row__msg" title={e.message}>{e.message}</span>
                 <span className="reflog-row__time" title={fmtDate(e.date) + ' ' + fmtClock(e.date)}>{relTime(e.date)}</span>
                 <div className="reflog-row__actions">
-                  <button type="button" className="icon-btn icon-btn--sm" title="复制完整 SHA" onClick={() => { void copyText(e.sha); toast.info('已复制提交 SHA', e.sha); }}><Copy size={13} /></button>
+                  <button type="button" className="icon-btn icon-btn--sm" title="复制完整 SHA" aria-label="复制完整 SHA" onClick={() => { void copyText(e.sha); toast.info('已复制提交 SHA', e.sha); }}><Copy size={13} /></button>
                   <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => void hardReset(e)} title="git reset --hard 到该提交">
                     {busy === e.sha ? <Spinner size={13} /> : <RotateCcw size={13} />} 硬重置到此
                   </button>
