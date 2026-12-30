@@ -9,10 +9,13 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
+import { ErrorNextSteps } from '../components/ErrorNextSteps';
 import { Collapse, EmptyState, Spinner, CopyButton } from '../components/ui';
 import { relTime, fmtDate, copyText } from '../lib/format';
+import type { ToastAction } from '../components/Toast';
+import '../sync.css';
 
-export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
+export default function TagsView({ repo, info, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
   const [tags, setTags] = useState<TagInfo[] | null>(null);
@@ -23,6 +26,32 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [pushTarget, setPushTarget] = useState<TagInfo | 'all' | null>(null);
   const [pushRemote, setPushRemote] = useState('');
+  const [actionError, setActionError] = useState<{ error: unknown; retry?: () => void } | null>(null);
+
+  const buildUndo = async (action: string): Promise<ToastAction | undefined> => {
+    try {
+      const res = await api.oplog(repo, 1);
+      const top = res.entries[0] as { id?: unknown; action?: unknown; undoable?: unknown; undone?: unknown } | undefined;
+      if (!top || typeof top.id !== 'string' || top.action !== action || top.undoable !== true || top.undone === true) return undefined;
+      const opId = top.id;
+      return {
+        label: '撤销',
+        onClick: async () => {
+          try {
+            await api.undoLast(repo, opId);
+            toast.success('已撤销');
+            setActionError(null);
+            refresh();
+            void load();
+          } catch (e) {
+            setActionError({ error: e });
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -31,7 +60,7 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
       setTags(t.tags);
       setRemotes(r.remotes);
     } catch (e) {
-      toast.error('读取标签失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e, retry: () => void load() });
     } finally {
       setLoading(false);
     }
@@ -45,43 +74,57 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
     return list.filter((t) => t.name.toLowerCase().includes(s) || (t.message || '').toLowerCase().includes(s) || (t.subject || '').toLowerCase().includes(s));
   }, [tags, q]);
 
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; output: string; message?: string }>, okTitle: string, failTitle: string) => {
+  const run = async (
+    key: string,
+    fn: () => Promise<{ ok: boolean; output: string; message?: string }>,
+    okTitle: string,
+    opts?: { action?: string; retry?: () => void },
+  ) => {
     setBusy(key);
+    setActionError(null);
     try {
       const res = await fn();
-      toast.success(okTitle, res.message || undefined);
+      const undo = opts?.action ? await buildUndo(opts.action) : undefined;
+      toast.success(okTitle, res.message || undefined, undo);
       refresh();
       void load();
     } catch (e) {
-      toast.error(failTitle, errorDetail(e) || errorText(e));
+      setActionError({ error: e, retry: opts?.retry });
     } finally {
       setBusy(null);
     }
   };
 
   const delLocal = async (t: TagInfo) => {
-    const ok = await confirm({ title: '删除标签', message: '将删除本地标签 ' + t.name + '（git tag -d）。如果该标签已推送到远端，远端标签不会受影响。', confirmLabel: '删除标签', danger: true });
+    const ok = await confirm({ title: '删除标签', message: '删除本地标签 ' + t.name + '。远端标签不受影响。', confirmLabel: '删除标签', danger: true });
     if (!ok) return;
-    await run('del:' + t.name, () => api.deleteTag(repo, t.name), '已删除标签 ' + t.name, '删除标签失败');
+    await run('del:' + t.name, () => api.deleteTag(repo, t.name), '已删除标签 ' + t.name, { action: 'tag-delete', retry: () => void delLocal(t) });
   };
 
   const delBoth = async (t: TagInfo, remote: string) => {
     const ok = await confirm({
       title: '删除远端标签（同时删除本地）',
-      message: '将先删除本地标签 ' + t.name + '，再从远端 ' + remote + ' 删除同名标签（git push ' + remote + ' --delete refs/tags/' + t.name + '）。此操作会影响协作者且不可撤销。',
+      message: '删除本地和远端 ' + remote + ' 上的标签 ' + t.name + '。此操作不可撤销。',
       confirmLabel: '删除本地与远端标签',
       danger: true,
     });
     if (!ok) return;
-    await run('delr:' + t.name, () => api.deleteTag(repo, t.name, remote), '已删除本地与远端标签 ' + t.name, '删除远端标签失败');
+    await run('delr:' + t.name, () => api.deleteTag(repo, t.name, remote), '已删除本地与远端标签 ' + t.name, { retry: () => void delBoth(t, remote) });
+  };
+
+  const pushTo = async (remote: string, t: TagInfo | 'all') => {
+    await run(
+      'push:' + (t === 'all' ? '*' : t.name),
+      () => api.pushTag(repo, remote, t === 'all' ? undefined : t.name),
+      t === 'all' ? '已推送全部标签到 ' + remote : '已推送标签 ' + t.name + ' 到 ' + remote,
+      { retry: () => void pushTo(remote, t) },
+    );
   };
 
   const openPush = (t: TagInfo | 'all') => {
     // 只有一个远端时无需选择，直接推送；多个远端才弹窗挑选。
     if (remotes.length === 1) {
-      const r = remotes[0].name;
-      void run('push:' + (t === 'all' ? '*' : t.name), () => api.pushTag(repo, r, t === 'all' ? undefined : t.name),
-        t === 'all' ? '已推送全部标签到 ' + r : '已推送标签 ' + t.name + ' 到 ' + r, '推送标签失败');
+      void pushTo(remotes[0].name, t);
       return;
     }
     setPushTarget(t);
@@ -91,15 +134,16 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
   const doPush = async () => {
     if (!pushTarget || !pushRemote) return;
     const target = pushTarget;
+    const remote = pushRemote;
     setPushTarget(null);
-    await run('push:' + (target === 'all' ? '*' : target.name),
-      () => api.pushTag(repo, pushRemote, target === 'all' ? undefined : target.name),
-      target === 'all' ? '已推送全部标签到 ' + pushRemote : '已推送标签 ' + target.name + ' 到 ' + pushRemote,
-      '推送标签失败');
+    await pushTo(remote, target);
   };
 
   return (
     <div className="view-stack">
+      {actionError && (
+        <ErrorNextSteps error={actionError.error} repo={repo} onNavigate={navigate} onRetry={actionError.retry} onDone={() => { setActionError(null); refresh(); void load(); }} compact />
+      )}
       <div className="toolbar">
         <div className="search-box" style={{ width: 240 }}>
           <Search size={14} />
@@ -178,7 +222,9 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
           onClose={() => setCreateOpen(false)}
           onCreate={async (input) => {
             const res = await api.createTag(repo, input);
-            toast.success('已创建标签 ' + input.name, res.message || undefined);
+            const undo = await buildUndo('tag-create');
+            toast.success('已创建标签 ' + input.name, res.message || undefined, undo);
+            setActionError(null);
             setCreateOpen(false);
             refresh();
             void load();

@@ -3,15 +3,17 @@ import {
   Archive, ArchiveRestore, RefreshCw, Trash2, Eye, GitBranch, Layers, ArrowUpFromLine, CheckCircle2,
 } from 'lucide-react';
 import type { StashEntry, WorktreeStatus } from '@shared/types';
-import { api, errorText, errorDetail } from '../api';
+import { api, ApiError, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
 import { DiffView } from '../components/DiffView';
-import { useToast } from '../components/Toast';
+import { useToast, type ToastAction } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
+import { ErrorNextSteps } from '../components/ErrorNextSteps';
 import { EmptyState, Spinner, CopyButton } from '../components/ui';
 import { relTime, fmtDate, fmtClock } from '../lib/format';
+import '../sync.css';
 
-export default function StashView({ repo, revision, refresh }: ViewProps) {
+export default function StashView({ repo, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
   const [stashes, setStashes] = useState<StashEntry[] | null>(null);
@@ -25,6 +27,32 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
   const [stagedOnly, setStagedOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [pushing, setPushing] = useState(false);
+  const [actionError, setActionError] = useState<{ error: unknown; retry?: () => void } | null>(null);
+
+  const buildUndo = async (action: string): Promise<ToastAction | undefined> => {
+    try {
+      const res = await api.oplog(repo, 1);
+      const top = res.entries[0] as { id?: unknown; action?: unknown; undoable?: unknown; undone?: unknown } | undefined;
+      if (!top || typeof top.id !== 'string' || top.action !== action || top.undoable !== true || top.undone === true) return undefined;
+      const opId = top.id;
+      return {
+        label: '撤销',
+        onClick: async () => {
+          try {
+            await api.undoLast(repo, opId);
+            toast.success('已撤销');
+            setActionError(null);
+            refresh();
+            void load();
+          } catch (e) {
+            setActionError({ error: e });
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -37,7 +65,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
         return s.stashes.length > 0 ? s.stashes[0].index : null;
       });
     } catch (e) {
-      toast.error('读取储藏列表失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e, retry: () => void load() });
     } finally {
       setLoading(false);
     }
@@ -61,15 +89,17 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
   const pushStash = async () => {
     if (pushing) return;
     setPushing(true);
+    setActionError(null);
     try {
       const res = await api.stashPush(repo, { message: message.trim() || undefined, includeUntracked, stagedOnly });
-      toast.success('已储藏当前更改', res.message || undefined);
+      const undo = await buildUndo('stash-push');
+      toast.success('已储藏当前更改', res.message || undefined, undo);
       setMessage('');
       setStagedOnly(false);
       refresh();
       void load();
     } catch (e) {
-      toast.error('储藏失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e, retry: () => void pushStash() });
     } finally {
       setPushing(false);
     }
@@ -85,14 +115,18 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
     });
     if (!ok) return;
     setBusy((pop ? 'pop:' : 'apply:') + s.index);
+    setActionError(null);
     try {
       const res = await api.stashApply(repo, s.index, pop);
-      if (res.conflicted) toast.info('已' + (pop ? '弹出' : '应用') + '储藏 #' + s.index + ' — 出现冲突', '请前往「冲突解决」处理冲突。储藏条目在冲突时会被保留。');
-      else toast.success('已' + (pop ? '弹出' : '应用') + '储藏 #' + s.index, res.message || undefined);
+      if (res.conflicted) {
+        setActionError({ error: new ApiError(409, res.message || '应用储藏出现冲突', { detail: res.output }) });
+      } else {
+        toast.success('已' + (pop ? '弹出' : '应用') + '储藏 #' + s.index, res.message || undefined);
+      }
       refresh();
       void load();
     } catch (e) {
-      toast.error((pop ? '弹出' : '应用') + '储藏失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e });
     } finally {
       setBusy(null);
     }
@@ -101,19 +135,21 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
   const dropStash = async (s: StashEntry) => {
     const ok = await confirm({
       title: '删除储藏 #' + s.index,
-      message: '将永久删除该储藏条目（git stash drop）。其中的更改如果没有被应用，将无法恢复（除非通过 reflog 找回）。此操作不可撤销。',
+      message: '删除储藏条目 stash@{' + s.index + '}。未应用的更改将无法找回。',
       confirmLabel: '删除储藏',
       danger: true,
     });
     if (!ok) return;
     setBusy('drop:' + s.index);
+    setActionError(null);
     try {
       const res = await api.stashDrop(repo, s.index);
-      toast.success('已删除储藏 #' + s.index, res.message || undefined);
+      const undo = await buildUndo('stash-drop');
+      toast.success('已删除储藏 #' + s.index, res.message || undefined, undo);
       refresh();
       void load();
     } catch (e) {
-      toast.error('删除储藏失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e });
     } finally {
       setBusy(null);
     }
@@ -123,12 +159,18 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
   const current = selected === null ? null : list.find((s) => s.index === selected) || null;
 
   return (
-    <div className="history">
+    <>
+      {actionError && (
+        <div className="sync-error sync-error--page">
+          <ErrorNextSteps error={actionError.error} repo={repo} onNavigate={navigate} onRetry={actionError.retry} onDone={() => { setActionError(null); refresh(); void load(); }} compact />
+        </div>
+      )}
+      <div className="history">
       <div className="hist-list card">
         <div className="card__head" style={{ display: 'block' }}>
           <div className="card__title" style={{ marginBottom: 4 }}><Archive size={15} /> 储藏当前更改</div>
           <div className="form-col" style={{ marginTop: 10, gap: 8 }}>
-            <input className="input input--sm" placeholder="储藏说明（可选），例如：登录页草稿" value={message}
+            <input className="input input--sm" placeholder="储藏说明（可选）" value={message}
               onChange={(e) => setMessage(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && dirtyCount > 0) void pushStash(); }} disabled={pushing} aria-label="储藏说明" />
             <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
               <label className="check" title="连同未跟踪文件一起储藏（-u）"><input type="checkbox" checked={includeUntracked} onChange={(e) => setIncludeUntracked(e.target.checked)} disabled={pushing} /> 包含未跟踪文件 (-u)</label>
@@ -218,6 +260,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
           )}
         </div>
       </section>
-    </div>
+      </div>
+    </>
   );
 }

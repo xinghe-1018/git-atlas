@@ -1,20 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   GitBranch, Plus, RefreshCw, Search, GitMerge, GitPullRequest, Trash2, Pencil, Check, MoreHorizontal,
-  ArrowUp, ArrowDown, AlertTriangle, Globe, Copy as CopyIcon,
+  ArrowUp, ArrowDown, AlertTriangle, Globe, Copy as CopyIcon, Eye, Save, Archive,
 } from 'lucide-react';
-import type { BranchInfo, BranchesResult } from '@shared/types';
-import { api, errorText, errorDetail } from '../api';
+import type { BranchInfo, BranchesResult, WorktreeStatus } from '@shared/types';
+import { api, ApiError, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
-import { useToast } from '../components/Toast';
+import { useToast, type ToastAction } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { PromptModal } from '../components/PromptModal';
 import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
-import { Collapse, EmptyState, Spinner } from '../components/ui';
+import { ErrorNextSteps } from '../components/ErrorNextSteps';
+import { EmptyState, Spinner } from '../components/ui';
 import { relTime, copyText } from '../lib/format';
+import '../sync.css';
 
-export default function BranchesView({ repo, info, revision, refresh }: ViewProps) {
+type CmpState = { ahead: number; behind: number } | 'loading' | 'error';
+type MergeChoice = 'merge' | 'squash' | 'rebase';
+interface DirtyGuardState { label: string; defaultMessage: string; total: number; resolve: (ok: boolean) => void }
+
+export default function BranchesView({ repo, info, status, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
   const [data, setData] = useState<BranchesResult | null>(null);
@@ -25,6 +31,10 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
   const [createOpen, setCreateOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState<BranchInfo | null>(null);
   const [renameTarget, setRenameTarget] = useState<BranchInfo | null>(null);
+  const [cmps, setCmps] = useState<Record<string, CmpState>>({});
+  const [actionError, setActionError] = useState<{ error: unknown; retry?: () => void } | null>(null);
+  const [dirtyGuard, setDirtyGuard] = useState<DirtyGuardState | null>(null);
+  const [wtState, setWtState] = useState<{ operation: WorktreeStatus['repo']['operation']; conflicted: number } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -36,6 +46,9 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
     } finally {
       setLoading(false);
     }
+    void api.worktreeStatus(repo)
+      .then((st) => setWtState({ operation: st.repo.operation, conflicted: st.counts.conflicted }))
+      .catch(() => { /* 状态探测失败不阻塞列表 */ });
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [repo, revision]);
@@ -51,35 +64,157 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
     return list.filter((b) => b.name.toLowerCase().includes(s) || b.subject.toLowerCase().includes(s) || b.author.toLowerCase().includes(s));
   }, [list, q]);
 
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>, okTitle: string, failTitle: string) => {
+  // 每个本地非当前分支相对当前分支的领先/落后（并发 ≤4；失败静默）。
+  useEffect(() => {
+    let cancelled = false;
+    const targets = local.filter((b) => !b.current && b.name !== current);
+    const init: Record<string, CmpState> = {};
+    for (const b of targets) init[b.name] = 'loading';
+    setCmps(init);
+    if (!current || targets.length === 0) return;
+    let idx = 0;
+    const worker = async () => {
+      while (!cancelled) {
+        const i = idx++;
+        if (i >= targets.length) return;
+        const b = targets[i];
+        try {
+          const aheadRes = await api.compare(repo, current, b.name, 'branch');
+          if (cancelled) return;
+          const behindRes = await api.compare(repo, b.name, current, 'branch');
+          if (cancelled) return;
+          const val: CmpState = { ahead: aheadRes.commits.length, behind: behindRes.commits.length };
+          setCmps((prev) => ({ ...prev, [b.name]: val }));
+        } catch {
+          if (!cancelled) setCmps((prev) => ({ ...prev, [b.name]: 'error' }));
+        }
+      }
+    };
+    const width = Math.min(4, targets.length);
+    for (let k = 0; k < width; k += 1) void worker();
+    return () => { cancelled = true; };
+  }, [repo, local, current]);
+
+  const activeOp = wtState?.operation ?? info.operation ?? status?.repo.operation ?? null;
+  const conflicted = wtState?.conflicted ?? status?.counts.conflicted ?? 0;
+  const opBlocked = Boolean(activeOp) || conflicted > 0;
+
+  const buildUndo = async (action: string): Promise<ToastAction | undefined> => {
+    try {
+      const res = await api.oplog(repo, 1);
+      const top = res.entries[0] as { id?: unknown; action?: unknown; undoable?: unknown; undone?: unknown } | undefined;
+      if (!top || typeof top.id !== 'string' || top.action !== action || top.undoable !== true || top.undone === true) return undefined;
+      const opId = top.id;
+      return {
+        label: '撤销',
+        onClick: async () => {
+          try {
+            await api.undoLast(repo, opId);
+            toast.success('已撤销');
+            setActionError(null);
+            refresh();
+            void load();
+          } catch (e) {
+            setActionError({ error: e });
+          }
+        },
+      };
+    } catch {
+      return undefined;
+    }
+  };
+
+  const run = async (
+    key: string,
+    fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>,
+    okTitle: string,
+    opts?: { action?: string; retry?: () => void },
+  ) => {
     setBusyName(key);
+    setActionError(null);
     try {
       const res = await fn();
-      if (res.conflicted) toast.info(okTitle + ' — 出现冲突', '请前往「冲突解决」处理冲突，然后继续或中止操作。');
-      else toast.success(okTitle, res.message || undefined);
+      if (res.conflicted) {
+        setActionError({ error: new ApiError(409, okTitle + ' 出现冲突', { detail: res.output }) });
+        toast.info(okTitle + ' — 出现冲突', '请前往「冲突解决」处理冲突，然后继续或中止操作。');
+      } else {
+        const undo = opts?.action ? await buildUndo(opts.action) : undefined;
+        toast.success(okTitle, res.message || undefined, undo);
+      }
       refresh();
       void load();
     } catch (e) {
-      toast.error(failTitle, errorDetail(e) || errorText(e));
+      setActionError({ error: e, retry: opts?.retry });
     } finally {
       setBusyName(null);
     }
   };
 
-  const checkout = (b: BranchInfo) => run('co:' + b.name, () => api.checkoutBranch(repo, b.isRemote ? b.name : b.name), '已切换到 ' + b.name, '切换分支失败');
+  const ensureReady = async (label: string, defaultMessage: string): Promise<boolean> => {
+    let st: WorktreeStatus;
+    try {
+      st = await api.worktreeStatus(repo);
+    } catch (e) {
+      setActionError({ error: e });
+      return false;
+    }
+    if (st.repo.operation) {
+      toast.error('有进行中的操作', '请先完成或中止「' + st.repo.operation.label + '」');
+      navigate('conflicts');
+      return false;
+    }
+    if (st.counts.conflicted > 0) {
+      toast.error('存在未解决的冲突', '请先前往「冲突解决」处理冲突。');
+      navigate('conflicts');
+      return false;
+    }
+    if (st.clean) return true;
+    return await new Promise<boolean>((resolve) => {
+      setDirtyGuard({ label, defaultMessage, total: st.counts.total, resolve });
+    });
+  };
+
+  const checkout = async (b: BranchInfo) => {
+    if (!(await ensureReady('切换分支', '切换前保存'))) return;
+    const localName = b.isRemote ? b.name.replace(/^[^/]+\//, '') : b.name;
+    const target = b.isRemote && localNames.has(localName) ? localName : b.name;
+    await run('co:' + b.name, () => api.checkoutBranch(repo, target), '已切换到 ' + target, {
+      action: 'branch-checkout',
+      retry: () => void checkout(b),
+    });
+  };
 
   const rebaseOnto = async (b: BranchInfo) => {
+    if (opBlocked) return;
     const cur = current || 'HEAD';
     const ok = await confirm({
       title: '变基当前分支',
-      message: '将把当前分支 ' + cur + ' 上的提交依次重放到 ' + b.name + ' 之上（git rebase ' + b.name + '）。\n这会重写 ' + cur + ' 的历史；若出现冲突，需在「冲突解决」页处理。',
+      message: '将把当前分支 ' + cur + ' 重放到 ' + b.name + ' 之上。会重写 ' + cur + ' 的历史。',
       confirmLabel: '开始变基',
     });
     if (!ok) return;
-    await run('rebase:' + b.name, () => api.rebaseBranch(repo, b.name), '已将 ' + cur + ' 变基到 ' + b.name, '变基失败');
+    if (!(await ensureReady('变基', '变基前保存'))) return;
+    await run('rebase:' + b.name, () => api.rebaseBranch(repo, b.name), '已将 ' + cur + ' 变基到 ' + b.name, { action: 'branch-rebase' });
+  };
+
+  const submitMerge = async (target: BranchInfo, choice: MergeChoice, message: string) => {
+    const name = target.name;
+    if (choice === 'rebase') {
+      const cur = current || 'HEAD';
+      if (!(await ensureReady('变基', '变基前保存'))) return;
+      await run('rebase:' + name, () => api.rebaseBranch(repo, name), '已将 ' + cur + ' 变基到 ' + name, { action: 'branch-rebase' });
+      return;
+    }
+    if (!(await ensureReady('合并', '合并前保存'))) return;
+    if (choice === 'squash') {
+      await run('merge:' + name, () => api.mergeBranch(repo, { branch: name, squash: true }), '已压缩 ' + name + ' 的更改，保存后生效', { action: 'branch-merge' });
+    } else {
+      await run('merge:' + name, () => api.mergeBranch(repo, { branch: name, noFf: true, message: message.trim() || undefined }), '已合并 ' + name + ' 到当前分支', { action: 'branch-merge' });
+    }
   };
 
   const del = async (b: BranchInfo, force: boolean) => {
+    if (opBlocked) return;
     const ok = await confirm({
       title: b.isRemote ? '删除远程分支' : '删除分支',
       message: b.isRemote
@@ -89,26 +224,29 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
       danger: true,
     });
     if (!ok) return;
-    await run('del:' + b.name, () => api.deleteBranch(repo, b.name, { force, remote: b.isRemote }), '已删除分支 ' + b.name, '删除分支失败');
+    await run('del:' + b.name, () => api.deleteBranch(repo, b.name, { force, remote: b.isRemote }), '已删除分支 ' + b.name, { action: 'branch-delete' });
   };
 
   const delLocalFlow = async (b: BranchInfo) => {
-    const ok = await confirm({ title: '删除本地分支', message: '将删除本地分支 ' + b.name + '（git branch -d）。如果它还没有被完全合并，Git 会拒绝删除。', confirmLabel: '删除分支', danger: true });
+    if (opBlocked) return;
+    const ok = await confirm({ title: '删除本地分支', message: '删除本地分支 ' + b.name + '。未合并时 Git 会拒绝。', confirmLabel: '删除分支', danger: true });
     if (!ok) return;
     setBusyName('del:' + b.name);
+    setActionError(null);
     try {
       await api.deleteBranch(repo, b.name, { force: false });
-      toast.success('已删除分支 ' + b.name);
+      const undo = await buildUndo('branch-delete');
+      toast.success('已删除分支 ' + b.name, undefined, undo);
       refresh();
       void load();
     } catch (e) {
       const msg = errorDetail(e) || errorText(e);
       setBusyName(null);
       if (/not fully merged|未合并|not merged/i.test(msg)) {
-        const force = await confirm({ title: '分支尚未完全合并', message: '分支 ' + b.name + ' 包含尚未合并到当前分支的提交。强制删除（-D）会丢失这些提交的引用。确定强制删除吗？', confirmLabel: '强制删除 (-D)', danger: true });
-        if (force) await run('del:' + b.name, () => api.deleteBranch(repo, b.name, { force: true }), '已强制删除分支 ' + b.name, '删除分支失败');
+        const force = await confirm({ title: '分支尚未完全合并', message: '分支 ' + b.name + ' 含有未合并的提交。强制删除会丢失这些提交。', confirmLabel: '强制删除 (-D)', danger: true });
+        if (force) await run('del:' + b.name, () => api.deleteBranch(repo, b.name, { force: true }), '已强制删除分支 ' + b.name, { action: 'branch-delete' });
       } else {
-        toast.error('删除分支失败', msg);
+        setActionError({ error: e });
       }
     } finally {
       setBusyName(null);
@@ -119,14 +257,22 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
     if (!renameTarget) return;
     try {
       const res = await api.renameBranch(repo, renameTarget.name, v.trim(), false);
-      toast.success('已重命名为 ' + v.trim(), res.message || undefined);
+      const undo = await buildUndo('branch-rename');
+      toast.success('已重命名为 ' + v.trim(), res.message || undefined, undo);
       setRenameTarget(null);
+      setActionError(null);
       refresh();
       void load();
     } catch (e) {
-      toast.error('重命名分支失败', errorDetail(e) || errorText(e));
+      setActionError({ error: e });
       throw e;
     }
+  };
+
+  const compareWithCurrent = (b: BranchInfo) => {
+    window.dispatchEvent(new CustomEvent('gitatlas:compare', {
+      detail: { repo, base: current || 'HEAD', head: b.name, mode: 'branch' },
+    }));
   };
 
   return (
@@ -145,6 +291,10 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
         <button type="button" className="btn btn--primary btn--sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建分支</button>
       </div>
 
+      {actionError && (
+        <ErrorNextSteps error={actionError.error} repo={repo} onNavigate={navigate} onRetry={actionError.retry} onDone={() => { setActionError(null); refresh(); void load(); }} compact />
+      )}
+
       {current && (
         <div className="info-box" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <GitBranch size={14} color="var(--accent-text)" />
@@ -153,6 +303,14 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           {info.upstream && <span className="badge badge--muted">上游 {info.upstream}</span>}
           {info.ahead > 0 && <span key={'ahead-' + info.ahead} className="badge badge--blue num-pop"><ArrowUp size={10} /> {info.ahead} 领先</span>}
           {info.behind > 0 && <span key={'behind-' + info.behind} className="badge badge--amber num-pop"><ArrowDown size={10} /> {info.behind} 落后</span>}
+        </div>
+      )}
+
+      {opBlocked && (
+        <div className="warn-box sync-op-warn" role="status">
+          <AlertTriangle size={14} />
+          <span>{activeOp ? '有进行中的「' + activeOp.label + '」操作，先处理完才能切换、合并或变基。' : '存在未解决的冲突，先处理完才能继续。'}</span>
+          <button type="button" className="btn btn--sm" onClick={() => navigate('conflicts')}>去处理</button>
         </div>
       )}
 
@@ -166,9 +324,11 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           <div key={tab} className="panel-enter">
             {filtered.map((b) => {
               const isCurrent = tab === 'local' && (b.current || b.name === current);
-              const busy = busyName !== null && (busyName === 'co:' + b.name || busyName === 'del:' + b.name || busyName === 'rebase:' + b.name);
+              const busy = busyName !== null && (busyName === 'co:' + b.name || busyName === 'del:' + b.name || busyName === 'rebase:' + b.name || busyName === 'merge:' + b.name);
+              const cmp: CmpState | undefined = !isCurrent && !b.isRemote ? cmps[b.name] : undefined;
+              const blocked = opBlocked || busyName !== null;
               return (
-                <div key={(b.isRemote ? 'r:' : 'l:') + b.name} className={'list-row' + (isCurrent ? ' is-current' : '')}>
+                <div key={(b.isRemote ? 'r:' : 'l:') + b.name} className={'list-row branch-row' + (isCurrent ? ' is-current' : '')}>
                   <div className={'list-row__icon' + (isCurrent ? ' list-row__icon--green' : b.isRemote ? ' list-row__icon--blue' : '')}>
                     {b.isRemote ? <Globe size={16} /> : <GitBranch size={16} />}
                   </div>
@@ -181,6 +341,15 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
                       {!b.isRemote && (b.ahead > 0 || b.behind > 0) && (
                         <span className="badge badge--blue" title="相对上游"><ArrowUp size={10} />{b.ahead} <ArrowDown size={10} />{b.behind}</span>
                       )}
+                      {cmp === 'loading' && <span className="cmp-pill cmp-pill--loading" aria-label="正在比较与当前分支"><span className="cmp-dot" /></span>}
+                      {cmp && cmp !== 'loading' && cmp !== 'error' && (
+                        cmp.ahead === 0 && cmp.behind === 0
+                          ? <span className="cmp-pill cmp-pill--same">与当前相同</span>
+                          : <>
+                              {cmp.ahead > 0 && <span className="cmp-pill cmp-pill--ahead">领先当前 {cmp.ahead}</span>}
+                              {cmp.behind > 0 && <span className="cmp-pill cmp-pill--behind">落后当前 {cmp.behind}</span>}
+                            </>
+                      )}
                     </div>
                     <div className="list-row__sub">
                       <span className="sha">{b.shortSha}</span>
@@ -191,20 +360,23 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
                   <div className="list-row__actions">
                     {busy && <Spinner size={13} />}
                     {!isCurrent && (
-                      <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => void checkout(b)} title={b.isRemote ? (localNames.has(b.name.replace(/^[^/]+\//, '')) ? '本地已有同名分支，点击切换到它' : '检出并跟踪该远程分支') : '切换到该分支'}>
+                      <button type="button" className="btn btn--sm" onClick={() => compareWithCurrent(b)} title={'查看 ' + b.name + ' 相对当前分支的差异'}><Eye size={13} /> 先看差异</button>
+                    )}
+                    {!isCurrent && (
+                      <button type="button" className="btn btn--sm btn--primary" disabled={busy || blocked} onClick={() => void checkout(b)} title={opBlocked ? '有进行中的操作，暂不能切换分支' : b.isRemote ? (localNames.has(b.name.replace(/^[^/]+\//, '')) ? '本地已有同名分支，点击切换到它' : '检出并跟踪该远程分支') : '切换到该分支'}>
                         {b.isRemote ? (localNames.has(b.name.replace(/^[^/]+\//, '')) ? '检出' : '检出跟踪') : '检出'}
                       </button>
                     )}
                     {!b.isRemote && !isCurrent && (
                       <>
-                        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setMergeTarget(b)} title={'合并 ' + b.name + ' 到当前分支'}><GitMerge size={13} /> 合并</button>
-                        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void rebaseOnto(b)} title={'把当前分支变基到 ' + b.name}><GitPullRequest size={13} /> 变基</button>
+                        <button type="button" className="btn btn--sm" disabled={busy || blocked} onClick={() => setMergeTarget(b)} title={'合并 ' + b.name + ' 到当前分支'}><GitMerge size={13} /> 合并</button>
+                        <button type="button" className="btn btn--sm" disabled={busy || blocked} onClick={() => void rebaseOnto(b)} title={'把当前分支变基到 ' + b.name}><GitPullRequest size={13} /> 变基</button>
                       </>
                     )}
                     {b.isRemote && (
                       <>
-                        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setMergeTarget(b)} title={'合并 ' + b.name + ' 到当前分支'}><GitMerge size={13} /> 合并</button>
-                        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void rebaseOnto(b)} title={'把当前分支变基到 ' + b.name}><GitPullRequest size={13} /> 变基</button>
+                        <button type="button" className="btn btn--sm" disabled={busy || blocked} onClick={() => setMergeTarget(b)} title={'合并 ' + b.name + ' 到当前分支'}><GitMerge size={13} /> 合并</button>
+                        <button type="button" className="btn btn--sm" disabled={busy || blocked} onClick={() => void rebaseOnto(b)} title={'把当前分支变基到 ' + b.name}><GitPullRequest size={13} /> 变基</button>
                       </>
                     )}
                     <Menu
@@ -213,12 +385,12 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
                       items={[
                         { label: '复制分支名', icon: <CopyIcon size={13} />, onClick: () => { void copyText(b.name); toast.success('已复制分支名'); } },
                         ...(!b.isRemote ? [
-                          { label: '重命名…', icon: <Pencil size={13} />, onClick: () => setRenameTarget(b) } as const,
+                          { label: '重命名…', icon: <Pencil size={13} />, disabled: opBlocked || busyName !== null, onClick: () => setRenameTarget(b) } as const,
                           'sep' as const,
-                          { label: '删除分支' + (isCurrent ? '（当前分支不可删）' : ''), icon: <Trash2 size={13} />, danger: true, disabled: isCurrent, onClick: () => void delLocalFlow(b) },
+                          { label: '删除分支' + (isCurrent ? '（当前分支不可删）' : ''), icon: <Trash2 size={13} />, danger: true, disabled: isCurrent || opBlocked || busyName !== null, onClick: () => void delLocalFlow(b) },
                         ] : [
                           'sep' as const,
-                          { label: '删除远程分支', icon: <Trash2 size={13} />, danger: true, onClick: () => void del(b, false) },
+                          { label: '删除远程分支', icon: <Trash2 size={13} />, danger: true, disabled: opBlocked || busyName !== null, onClick: () => void del(b, false) },
                         ]),
                       ]}
                     />
@@ -241,7 +413,13 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           onCreate={async (input) => {
             try {
               const res = await api.createBranch(repo, input);
-              toast.success(input.checkout ? '已创建并切换到 ' + input.name : '已创建分支 ' + input.name, res.message || undefined);
+              if (input.checkout) {
+                const undo = await buildUndo('branch-create');
+                toast.success('已创建并切换到 ' + input.name, res.message || undefined, undo);
+              } else {
+                const undo = await buildUndo('branch-create');
+                toast.success('已创建分支 ' + input.name, res.message || undefined, undo);
+              }
               setCreateOpen(false);
               refresh();
               void load();
@@ -258,10 +436,10 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           target={mergeTarget}
           current={current || 'HEAD'}
           onClose={() => setMergeTarget(null)}
-          onMerge={async (opts) => {
-            const name = mergeTarget.name;
+          onSubmit={async (choice, message) => {
+            const target = mergeTarget;
             setMergeTarget(null);
-            await run('merge:' + name, () => api.mergeBranch(repo, { branch: name, ...opts }), '已合并 ' + name + ' 到当前分支', '合并失败');
+            await submitMerge(target, choice, message);
           }}
         />
       )}
@@ -277,7 +455,89 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           onClose={() => setRenameTarget(null)}
         />
       )}
+
+      {dirtyGuard && (
+        <DirtyGuardModal
+          repo={repo}
+          label={dirtyGuard.label}
+          total={dirtyGuard.total}
+          defaultMessage={dirtyGuard.defaultMessage}
+          onNavigate={navigate}
+          onCancel={() => { const g = dirtyGuard; setDirtyGuard(null); g.resolve(false); }}
+          onDone={async (mode, message) => {
+            if (mode === 'save') {
+              const res = await api.save({ repo, message, includeUntracked: true });
+              toast.success('已保存', res.commit ? res.commit.subject : undefined);
+            } else {
+              await api.stashPush(repo, { message: '操作前自动暂存', includeUntracked: true });
+              toast.info('改动已放进暂存箱');
+            }
+            const g = dirtyGuard;
+            setDirtyGuard(null);
+            g.resolve(true);
+            setActionError(null);
+            refresh();
+            void load();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function DirtyGuardModal(props: {
+  repo: string;
+  label: string;
+  total: number;
+  defaultMessage: string;
+  onCancel: () => void;
+  onDone: (mode: 'save' | 'stash', message: string) => Promise<void>;
+  onNavigate: ViewProps['navigate'];
+}) {
+  const { repo, label, total, defaultMessage, onCancel, onDone, onNavigate } = props;
+  const [message, setMessage] = useState(defaultMessage);
+  const [busy, setBusy] = useState<'save' | 'stash' | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  const run = async (mode: 'save' | 'stash') => {
+    if (busy) return;
+    setBusy(mode);
+    setError(null);
+    try {
+      await onDone(mode, message.trim() || defaultMessage);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal
+      title="先处理未保存的改动"
+      icon={<AlertTriangle size={15} color="var(--amber)" />}
+      onClose={() => { if (!busy) onCancel(); }}
+      footer={(
+        <div className="sync-actions">
+          <button type="button" className="btn btn--ghost" onClick={onCancel} disabled={busy !== null}>取消</button>
+          <button type="button" className="btn" onClick={() => void run('stash')} disabled={busy !== null}>
+            {busy === 'stash' ? <Spinner size={13} /> : <Archive size={13} />} 暂存改动，再继续
+          </button>
+          <button type="button" className="btn btn--primary" onClick={() => void run('save')} disabled={busy !== null}>
+            {busy === 'save' ? <Spinner size={13} /> : <Save size={13} />} 先保存，再继续
+          </button>
+        </div>
+      )}
+    >
+      <div className="form-col">
+                <div className="info-box">有 {total} 个未保存的改动。</div>
+        <div className="field">
+          <label className="field__label" htmlFor="dirty-save-msg">保存说明</label>
+          <input id="dirty-save-msg" className="input" value={message} onChange={(e) => setMessage(e.target.value)} disabled={busy !== null} autoFocus />
+        </div>
+        {error != null && <ErrorNextSteps error={error} repo={repo} onNavigate={onNavigate} compact />}
+      </div>
+    </Modal>
   );
 }
 
@@ -340,17 +600,21 @@ function CreateBranchModal(props: {
   );
 }
 
-function MergeModal(props: { target: BranchInfo; current: string; onClose: () => void; onMerge: (opts: { noFf?: boolean; squash?: boolean; message?: string }) => Promise<void> }) {
-  const { target, current, onClose, onMerge } = props;
-  const [noFf, setNoFf] = useState(false);
-  const [squash, setSquash] = useState(false);
+function MergeModal(props: {
+  target: BranchInfo;
+  current: string;
+  onClose: () => void;
+  onSubmit: (choice: MergeChoice, message: string) => Promise<void>;
+}) {
+  const { target, current, onClose, onSubmit } = props;
+  const [choice, setChoice] = useState<MergeChoice>('merge');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
     setBusy(true);
     try {
-      await onMerge({ noFf, squash, message: message.trim() || undefined });
+      await onSubmit(choice, message);
     } finally {
       setBusy(false);
     }
@@ -358,19 +622,34 @@ function MergeModal(props: { target: BranchInfo; current: string; onClose: () =>
 
   return (
     <Modal title={'合并分支到 ' + current} icon={<GitMerge size={15} />} onClose={() => { if (!busy) onClose(); }}
-      footer={<><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy}>{busy && <Spinner size={13} />} 合并</button></>}>
+      footer={(
+        <div className="sync-actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
+          <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy}>
+            {busy && <Spinner size={13} />} {choice === 'rebase' ? '变基' : '合并'}
+          </button>
+        </div>
+      )}>
       <div className="form-col">
         <div className="info-box">
-          将把 <strong className="mono">{target.name}</strong>（{target.shortSha}）合并进当前分支 <strong className="mono">{current}</strong>。
-          {target.ahead > 0 && <span> 该分支有 {target.ahead} 个提交尚未合并。</span>}
+          {choice === 'rebase'
+            ? <>将把当前分支 <strong className="mono">{current}</strong> 变基到 <strong className="mono">{target.name}</strong>（{target.shortSha}）之上。</>
+            : <>将把 <strong className="mono">{target.name}</strong>（{target.shortSha}）合并进当前分支 <strong className="mono">{current}</strong>。</>}
         </div>
-        <label className="check"><input type="checkbox" checked={noFf} onChange={(e) => setNoFf(e.target.checked)} disabled={busy || squash} /> 始终创建合并提交（--no-ff），即使可以快进</label>
-        <label className="check"><input type="checkbox" checked={squash} onChange={(e) => setSquash(e.target.checked)} disabled={busy} /> 压缩合并（--squash）：把更改放入工作区，不创建合并提交，之后需自行提交</label>
         <div className="field">
-          <label className="field__label" htmlFor="merge-msg">合并提交说明（可选）</label>
-          <input id="merge-msg" className="input" placeholder="留空则使用默认合并说明" value={message} onChange={(e) => setMessage(e.target.value)} disabled={busy || squash} />
+          <div className="field__label" id="merge-choice-label">合并方式</div>
+          <div className="stack stack--sm" role="radiogroup" aria-labelledby="merge-choice-label">
+            <label className="check"><input type="radio" name="merge-choice" checked={choice === 'merge'} onChange={() => setChoice('merge')} disabled={busy} /> 保留合并记录（保留分支历史）</label>
+            <label className="check"><input type="radio" name="merge-choice" checked={choice === 'squash'} onChange={() => setChoice('squash')} disabled={busy} /> 压缩成一次保存</label>
+            <label className="check"><input type="radio" name="merge-choice" checked={choice === 'rebase'} onChange={() => setChoice('rebase')} disabled={busy} /> 变基到对方</label>
+          </div>
         </div>
-        <Collapse open={squash}><div className="warn-box"><AlertTriangle size={14} /><span>压缩合并不会自动提交，也不会记录合并关系；合并完成后请到「工作台」提交。</span></div></Collapse>
+        {choice !== 'rebase' && (
+          <div className="field">
+            <label className="field__label" htmlFor="merge-msg">提交说明（可选）</label>
+            <input id="merge-msg" className="input" placeholder="留空则使用默认说明" value={message} onChange={(e) => setMessage(e.target.value)} disabled={busy || choice === 'squash'} />
+          </div>
+        )}
       </div>
     </Modal>
   );

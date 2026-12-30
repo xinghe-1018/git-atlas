@@ -293,3 +293,13 @@ export async function getSnapshot(repo: string, opts: SnapshotOptions = {}): Pro
 export async function freshSnapshot(repo: string): Promise<WorktreeStatus> {
   return getSnapshot(repo, { freshStatus: true, freshMeta: true });
 }
+
+/** 显式失效快照/元数据缓存（用于不经过 runGit 写命令判定的配置变更，如 user.name/user.email）。 */
+export function invalidateSessionCache(repo?: string): void {
+  if (repo === undefined) {
+    for (const s of sessions.values()) { s.meta = null; s.snap = null; }
+    return;
+  }
+  const s = sessions.get(normKey(repo));
+  if (s) { s.meta = null; s.snap = null; }
+}

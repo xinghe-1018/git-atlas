@@ -70,6 +70,8 @@ export const ACTION_DEFS: ActionDef[] = [
   { id: 'bisect-mark', area: 'advanced', title: '标记二分结果', risk: 'reversible', undoable: false, params: [{ name: 'term', type: 'string', required: true }] },
   { id: 'bisect-reset', area: 'advanced', title: '结束二分查找', risk: 'reversible', undoable: false },
   { id: 'undo-last', area: 'maintenance', title: '撤销上一步', description: '撤销最近一次可撤销的操作', risk: 'reversible', undoable: false, params: [{ name: 'opId', type: 'string', label: '操作记录' }] },
+  { id: 'stage-lines', area: 'working', title: '暂存所选行', description: '按行暂存或取消暂存工作区/暂存区改动，可撤销', risk: 'reversible', undoable: true, params: [{ name: 'path', type: 'string', required: true, label: '文件' }, { name: 'hunkIndex', type: 'number', required: true, label: '代码块索引' }, { name: 'lines', type: 'paths', required: true, label: '行索引' }, { name: 'staged', type: 'boolean', label: '从暂存区取消' }] },
+  { id: 'restore-file', area: 'working', title: '恢复文件到指定版本', description: '把文件恢复为指定提交的版本（all=true 同时覆盖暂存区与工作区）；恢复前保存救援快照，可撤销', risk: 'destructive', undoable: true, params: [{ name: 'path', type: 'string', required: true, label: '文件' }, { name: 'sha', type: 'string', required: true, label: '提交' }] },
 ];
 
 export const ACTION_BY_ID: Record<string, ActionDef> = Object.fromEntries(ACTION_DEFS.map((a) => [a.id, a]));

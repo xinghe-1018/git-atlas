@@ -112,6 +112,75 @@ export interface ActionListResult {
   actions: ActionDef[];
 }
 
+// ---- 2026-12 用户友好功能：前后端契约（server/routes/{core,ops,repos}.ts） ----
+export interface CompareRef { ref: string; sha: string }
+export interface CompareFileEntry {
+  path: string;
+  oldPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+export interface CompareResult {
+  base: CompareRef;
+  head: CompareRef;
+  mergeBase: string | null;
+  mode: 'branch' | 'commit';
+  files: CompareFileEntry[];
+  patch: string;
+  binary: boolean;
+  stats: { files: number; additions: number; deletions: number; commits: number };
+  commits: import('@shared/types').CommitSummary[];
+}
+export interface CompareFileResult {
+  path: string;
+  oldPath?: string;
+  status: string;
+  unified: string;
+  binary: boolean;
+  additions: number;
+  deletions: number;
+}
+export interface GrepMatch { path: string; line: number; text: string }
+export interface GrepResult { query: string; ref: string | null; matches: GrepMatch[]; truncated: boolean }
+export interface SigningInfo { configured: boolean; enabled: boolean; format: string; key: string }
+export interface IdentityInfo {
+  repo: { name: string; email: string };
+  global: { name: string; email: string };
+  effective: { name: string; email: string };
+  complete: boolean;
+}
+export interface FileReadResult { path: string; content: string; size: number; binary: boolean; truncated: boolean }
+export interface FileWriteResult { path: string; size: number; created: boolean }
+export interface OpenExternalResult { ok: true; opened: string }
+export interface LfsInfo { installed: boolean; tracked: boolean; attributes: string[]; pointers: string[] }
+export interface RepoStatusEntry {
+  path: string;
+  ok: boolean;
+  error?: string;
+  isRepo: boolean;
+  dirty: number;
+  untracked: number;
+  staged: number;
+  unstaged: number;
+  conflicted: number;
+  ahead: number;
+  behind: number;
+  branch: string | null;
+  upstream: string | null;
+  operation: string | null;
+  fetched?: boolean;
+  fetchError?: string;
+}
+export interface RepoStatusesResult { checkedAt: number; statuses: RepoStatusEntry[] }
+export interface UndoLastResult {
+  ok: true;
+  undone: Record<string, unknown>;
+  entry: Record<string, unknown>;
+  status: WorktreeStatus;
+}
+
 export const api = {
   health: () => get<{ ok: boolean; name: string; version: string; hasWeb: boolean }>('/api/health'),
 
@@ -154,8 +223,12 @@ export const api = {
   discard: (repo: string, paths: string[]) => post<OpResult>('/api/worktree/discard', { repo, paths }),
   stageHunk: (repo: string, path: string, hunkIndex: number, staged = false) =>
     post<OpResult>('/api/worktree/stage-hunk', { repo, path, hunkIndex, staged }),
-  commit: (repo: string, input: { message: string; amend?: boolean; signoff?: boolean; allowEmpty?: boolean; noVerify?: boolean }) =>
+  commit: (repo: string, input: { message: string; amend?: boolean; signoff?: boolean; allowEmpty?: boolean; noVerify?: boolean; sign?: boolean }) =>
     post<{ sha: string; subject: string; output: string }>('/api/worktree/commit', { repo, ...input }),
+  stageLines: (repo: string, path: string, hunkIndex: number, lines: number[], staged = false) =>
+    post<OpResult>('/api/worktree/stage-lines', { repo, path, hunkIndex, lines, staged }),
+  restoreFile: (repo: string, path: string, sha: string, all = false) =>
+    post<OpResult>('/api/worktree/restore-file', { repo, path, sha, ...(all ? { all: true } : {}) }),
   save: (input: SaveInput) => post<SaveResult>('/api/worktree/save', input),
   undoSave: (input: UndoSaveInput) => post<UndoSaveResult>('/api/worktree/undo-save', input),
 
@@ -170,6 +243,33 @@ export const api = {
     get<{ lines: BlameLine[]; hasMore?: boolean }>('/api/history/blame', { repo, path, rev, ...window }, signal),
   fileHistory: (repo: string, path: string, limit = 50) =>
     get<LogResult>('/api/history/file-history', { repo, path, limit }),
+  compare: (repo: string, base: string, head: string, mode: 'branch' | 'commit' = 'branch', signal?: AbortSignal) =>
+    get<CompareResult>('/api/history/compare', { repo, base, head, mode }, signal),
+  compareFile: (repo: string, base: string, head: string, path: string, mode: 'branch' | 'commit' = 'branch', signal?: AbortSignal) =>
+    get<CompareFileResult>('/api/history/compare-file', { repo, base, head, path, mode }, signal),
+  grep: (repo: string, query: string, ref?: string, signal?: AbortSignal) =>
+    get<GrepResult>('/api/history/grep', { repo, query, ref }, signal),
+  blobUrl: (repo: string, sha: string, path: string) => '/api/history/blob?' + qs({ repo, sha, path }),
+
+  // ---- settings / identity / signing / lfs ----
+  identity: (repo: string) => get<IdentityInfo>('/api/settings/identity', { repo }),
+  setIdentity: (repo: string, input: { name: string; email: string; global?: boolean }) =>
+    post<IdentityInfo>('/api/settings/identity', { repo, ...input }),
+  signing: (repo: string) => get<SigningInfo>('/api/repo/signing', { repo }),
+  setSigning: (repo: string, input: { enabled?: boolean; key?: string; format?: string }) =>
+    post<SigningInfo>('/api/repo/signing', { repo, ...input }),
+  lfs: (repo: string) => get<LfsInfo>('/api/lfs', { repo }),
+  lfsPull: (repo: string) => post<OpResult & { skipped?: boolean }>('/api/lfs/pull', { repo }),
+  readFile: (repo: string, path: string) => get<FileReadResult>('/api/fs/read', { repo, path }),
+  writeFile: (repo: string, path: string, content: string, create = false) =>
+    post<FileWriteResult>('/api/fs/write', { repo, path, content, create }),
+  openExternal: (repo: string, path: string | undefined, target: 'explorer' | 'editor') =>
+    post<OpenExternalResult>('/api/repo/open-external', { repo, path, target }),
+  files: (repo: string) => get<{ files: string[] }>('/api/fs/files', { repo }),
+  repoStatuses: (paths: string[], fetch = false) =>
+    post<RepoStatusesResult>('/api/repos/statuses', { paths, fetch }),
+  oplog: (repo: string, limit = 50) => get<{ entries: Record<string, unknown>[]; lastUndoableId: string | null }>('/api/oplog', { repo, limit }),
+  undoLast: (repo: string, opId?: string) => post<UndoLastResult>('/api/oplog/undo', { repo, opId }),
 
   // ---- branches ----
   listBranches: (repo: string) => get<BranchesResult>('/api/branches/list', { repo }),

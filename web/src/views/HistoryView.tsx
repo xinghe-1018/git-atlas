@@ -2,13 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag,
   RefreshCw, X, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
+  GitCompareArrows, History, FileSearch,
 } from 'lucide-react';
-import type { CommitDetail, CommitFile, LogResult, BlameLine } from '@shared/types';
+import type { CommitDetail, CommitFile, LogResult, BlameLine, DiffResult } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
+import type { GrepResult } from '../api';
 import type { ViewProps } from '../view-types';
 import { layoutGraph } from '../lib/graph';
 import { GraphCell, GRAPH_ROW_H, GRAPH_ROW_REFS_H } from '../components/CommitGraph';
 import { DiffView } from '../components/DiffView';
+import { ComparePanel } from '../components/ComparePanel';
+import { FileHistoryModal } from '../components/FileHistory';
+import { ErrorNextSteps } from '../components/ErrorNextSteps';
 import { PromptModal } from '../components/PromptModal';
 import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
@@ -80,6 +85,31 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
   const [prompt, setPrompt] = useState<null | { kind: 'branch' | 'tag'; sha: string }>(null);
   const [busy, setBusy] = useState(false);
 
+  // Compare panel: opened from top button (picker), two checked commits, or detail "与当前版本比较".
+  const [compare, setCompare] = useState<null | { base?: string; head?: string; mode?: 'branch' | 'commit' }>(null);
+  const [compareSel, setCompareSel] = useState<string[]>([]);
+  const toggleCompare = (sha: string) => {
+    setCompareSel((prev) => {
+      if (prev.includes(sha)) return prev.filter((s) => s !== sha);
+      if (prev.length >= 2) return [prev[1], sha];
+      return [...prev, sha];
+    });
+  };
+
+  // File history modal + "restore file to HEAD" availability checks.
+  const [fileHistory, setFileHistory] = useState<string | null>(null);
+  const [headFile, setHeadFile] = useState<{ path: string; exists: boolean } | null>(null);
+  const [fileDirty, setFileDirty] = useState(false);
+  const [restoringFile, setRestoringFile] = useState(false);
+
+  // Repository content search (git grep).
+  const [searchMode, setSearchMode] = useState<'commits' | 'content'>('commits');
+  const [contentQuery, setContentQuery] = useState('');
+  const [grepResult, setGrepResult] = useState<GrepResult | null>(null);
+  const [grepLoading, setGrepLoading] = useState(false);
+  const [grepError, setGrepError] = useState<unknown>(null);
+  const grepSeq = useRef(0);
+
   // First page comes from the shared query cache (SWR + abort/seq guard + dedupe).
   const logKey = buildQueryKey({
     repo,
@@ -117,6 +147,39 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
   const graph = useMemo(() => layoutGraph(commits), [commits]);
   const hasMore = moreActive ? moreActive.hasMore : (log?.hasMore ?? false);
   const headSha = (moreActive ? moreActive.headSha : log?.headSha) ?? info.headSha;
+
+  // Compare picks are scoped to the current query; drop commits that vanished after a rewrite.
+  useEffect(() => { setCompareSel([]); }, [logKey]);
+  useEffect(() => {
+    if (compareSel.length === 0) return;
+    setCompareSel((prev) => {
+      const next = prev.filter((sha) => commits.some((c) => c.sha === sha));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [commits, compareSel.length]);
+
+  // QuickSwitcher / App can focus a commit via window event 'gitatlas:history-focus' { detail: { sha } }.
+  useEffect(() => {
+    const onFocus = (ev: Event) => {
+      const sha = (ev as CustomEvent<{ sha?: string }>).detail?.sha;
+      if (typeof sha !== 'string' || !sha) return;
+      setSelectedSha(sha);
+    };
+    window.addEventListener('gitatlas:history-focus', onFocus as EventListener);
+    return () => window.removeEventListener('gitatlas:history-focus', onFocus as EventListener);
+  }, []);
+
+  // Reset content-search / modal state when the repository changes.
+  useEffect(() => {
+    grepSeq.current++;
+    setGrepResult(null);
+    setGrepError(null);
+    setGrepLoading(false);
+    setContentQuery('');
+    setSearchMode('commits');
+    setFileHistory(null);
+    setCompare(null);
+  }, [repo]);
 
   const loadMore = async () => {
     if (!log || loadingMoreRef.current || !hasMore) return;
@@ -170,6 +233,7 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     { refreshToken: revision, staleTime: 15_000 },
   );
   const detail = selectedSha ? (detailQuery.data ?? null) : null;
+  const isViewingHead = Boolean(detail && detail.sha === headSha);
   const detailLoading = Boolean(selectedSha) && detailQuery.loading;
   const detailError = detailQuery.error;
   useEffect(() => {
@@ -236,6 +300,36 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     if (fileDiffError && !isAbortError(fileDiffError)) toast.error('读取文件差异失败', errorDetail(fileDiffError) || errorText(fileDiffError));
   }, [fileDiffError, toast]);
 
+  // Does the selected file exist in HEAD? (git blame on HEAD exits 128 when the path is absent.)
+  useEffect(() => {
+    if (!fileSel) { setHeadFile(null); return undefined; }
+    let cancelled = false;
+    const ac = new AbortController();
+    setHeadFile(null);
+    api.blame(repo, fileSel, 'HEAD', { offset: 0, limit: 1 }, ac.signal)
+      .then(() => { if (!cancelled) setHeadFile({ path: fileSel, exists: true }); })
+      .catch((e) => {
+        if (cancelled || isAbortError(e)) return;
+        setHeadFile({ path: fileSel, exists: false });
+      });
+    return () => { cancelled = true; ac.abort(); };
+  }, [repo, fileSel, revision]);
+
+  // When viewing HEAD, restoring to HEAD is only useful if the working tree / index differs from HEAD.
+  useEffect(() => {
+    if (!fileSel || !isViewingHead) { setFileDirty(false); return undefined; }
+    let cancelled = false;
+    const dirty = (d: DiffResult) => Boolean(d.unified.trim()) || d.untracked || d.oldText !== d.newText;
+    Promise.all([api.worktreeDiff(repo, fileSel, false), api.worktreeDiff(repo, fileSel, true)])
+      .then(([unstaged, stagedDiff]) => { if (!cancelled) setFileDirty(dirty(unstaged) || dirty(stagedDiff)); })
+      .catch(() => { if (!cancelled) setFileDirty(false); });
+    return () => { cancelled = true; };
+  }, [repo, fileSel, isViewingHead, detail, revision]);
+
+  const showRestoreFile = Boolean(
+    fileSel && headFile && headFile.path === fileSel && headFile.exists && (!isViewingHead || fileDirty),
+  );
+
   // Blame first window is cached per (sha, path); extra pages / "show all" stay local.
   const blameKey = blameReq ? buildQueryKey({ repo, kind: 'history/blame', ref: blameReq.sha, args: { path: blameReq.path, limit: 300 } }) : null;
   const blameKeyRef = useRef(blameKey);
@@ -272,6 +366,38 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     onRouteQuery?.({ ref: null, path: null });
   };
   const activeFilterCount = (filters.search ? 1 : 0) + (filters.author ? 1 : 0) + (filters.path ? 1 : 0) + (filters.ref !== 'all' ? 1 : 0);
+
+  const runGrep = async () => {
+    const q = contentQuery.trim();
+    if (!q) { setGrepResult(null); setGrepError(null); return; }
+    const token = ++grepSeq.current;
+    setGrepLoading(true);
+    setGrepError(null);
+    try {
+      const ref = filters.ref === 'all' ? undefined : filters.ref;
+      const res = await api.grep(repo, q, ref);
+      if (grepSeq.current !== token) return;
+      setGrepResult(res);
+      setGrepLoading(false);
+    } catch (e) {
+      if (grepSeq.current !== token) return;
+      setGrepError(e);
+      setGrepLoading(false);
+    }
+  };
+
+  const toggleContentMode = () => {
+    if (searchMode === 'commits') {
+      if (!contentQuery.trim() && draft.search.trim()) setContentQuery(draft.search.trim());
+      setSearchMode('content');
+    } else {
+      setSearchMode('commits');
+    }
+  };
+
+  const openGrepHit = (m: GrepResult['matches'][number]) => {
+    window.dispatchEvent(new CustomEvent('gitatlas:open-file', { detail: { path: m.path } }));
+  };
 
   const openFileDiff = (f: CommitFile) => {
     if (!detail) return;
@@ -319,12 +445,24 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     }
   };
 
-  const runGitOp = async (fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>, okTitle: string, failTitle: string) => {
+  const runGitOp = async (fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>, okTitle: string, failTitle: string, undoable = false) => {
     setBusy(true);
     try {
       const res = await fn();
       if (res.conflicted) {
         toast.info(okTitle + ' — 出现冲突', '请前往「冲突解决」处理冲突后继续。');
+      } else if (undoable) {
+        toast.success(okTitle, res.message || undefined, {
+          label: '撤销',
+          onClick: async () => {
+            try {
+              await api.undoLast(repo);
+              refresh();
+            } catch (e) {
+              toast.error('撤销失败', errorDetail(e) || errorText(e));
+            }
+          },
+        });
       } else {
         toast.success(okTitle, res.message || undefined);
       }
@@ -342,20 +480,20 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     const ok = await confirm({
       title: '重置当前分支到 ' + detail.shortSha,
       message: mode === 'hard'
-        ? '将把当前分支移动到该提交，并丢弃工作区与暂存区的全部更改（' + label + '）。此操作不可撤销。'
+        ? '将把当前分支移动到该提交，并丢弃工作区与暂存区的全部更改（' + label + '）。'
         : '将把当前分支移动到该提交，' + (mode === 'soft' ? '暂存区与工作区保持不变。' : '暂存区被清空，工作区更改保留。'),
       confirmLabel: '执行' + label,
       danger: mode === 'hard',
     });
     if (!ok) return;
-    await runGitOp(() => api.reset(repo, detail.sha, mode), '已重置到 ' + detail.shortSha + '（' + mode + '）', '重置失败');
+    await runGitOp(() => api.reset(repo, detail.sha, mode), '已重置到 ' + detail.shortSha + '（' + mode + '）', '重置失败', true);
   };
 
   const doRevert = async () => {
     if (!detail) return;
     const ok = await confirm({
       title: '还原提交 ' + detail.shortSha,
-      message: '将创建一个新提交来反向撤销该提交的更改（git revert）。若与当前代码冲突，需要在冲突解决页处理。',
+      message: '将创建一个新提交来反向撤销该提交的更改。',
       confirmLabel: '还原提交',
     });
     if (!ok) return;
@@ -366,11 +504,43 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
     if (!detail) return;
     const ok = await confirm({
       title: '挑选提交 ' + detail.shortSha,
-      message: '将把该提交的更改应用到当前分支（git cherry-pick）。若与当前代码冲突，需要在冲突解决页处理。',
+      message: '将该提交的更改应用到当前分支。',
       confirmLabel: '挑选到当前分支',
     });
     if (!ok) return;
     await runGitOp(() => api.cherryPick(repo, detail.sha), '已挑选提交 ' + detail.shortSha, '挑选提交失败');
+  };
+
+  const doRestoreFile = async () => {
+    if (!fileSel || !detail) return;
+    const path = fileSel;
+    const ok = await confirm({
+      title: '恢复此文件到当前版本？',
+      message: '用当前版本覆盖「' + path + '」，未提交的改动会被覆盖（可撤销）。',
+      confirmLabel: '恢复此文件',
+      danger: true,
+    });
+    if (!ok) return;
+    setRestoringFile(true);
+    try {
+      const res = await api.restoreFile(repo, path, 'HEAD');
+      toast.success('已恢复文件到当前版本', res.message || undefined, {
+        label: '撤销',
+        onClick: async () => {
+          try {
+            await api.undoLast(repo);
+            refresh();
+          } catch (e) {
+            toast.error('撤销失败', errorDetail(e) || errorText(e));
+          }
+        },
+      });
+      refresh();
+    } catch (e) {
+      toast.error('恢复文件失败', errorDetail(e) || errorText(e));
+    } finally {
+      setRestoringFile(false);
+    }
   };
 
   const submitPrompt = async (value: string) => {
@@ -390,6 +560,7 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
   };
 
   const graphWidth = Math.max(60, graph.laneCount * 18 + 30);
+  const selCommitFile = detail && fileSel ? detail.files.find((x) => x.path === fileSel) ?? null : null;
 
   return (
     <div className="history">
@@ -398,10 +569,17 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
           <div className="hist-filters__row">
             <div className="search-box" style={{ flex: 1, minWidth: 170 }}>
               <Search size={14} />
-              <input className="input input--sm" placeholder="搜索提交信息…" value={draft.search}
-                onChange={(e) => setDraft((d) => ({ ...d, search: e.target.value }))}
-                onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="搜索提交信息" />
+              {searchMode === 'content' ? (
+                <input className="input input--sm" placeholder="搜索文件内容…" value={contentQuery}
+                  onChange={(e) => setContentQuery(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void runGrep(); }} aria-label="搜索文件内容" />
+              ) : (
+                <input className="input input--sm" placeholder="搜索提交信息…" value={draft.search}
+                  onChange={(e) => setDraft((d) => ({ ...d, search: e.target.value }))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') applyDraft(); }} aria-label="搜索提交信息" />
+              )}
             </div>
+            <button type="button" className={'btn btn--sm' + (searchMode === 'content' ? ' is-active btn--primary' : ' btn--ghost')} onClick={toggleContentMode} aria-pressed={searchMode === 'content'} title="搜索文件内容（git grep）"><FileSearch size={13} /> 文件内容</button>
             <div className="select-wrap" style={{ width: 150 }}>
               <select className="select select--sm" value={draft.ref} onChange={(e) => {
                 const ref = e.target.value;
@@ -419,11 +597,12 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
                 )}
               </select>
             </div>
-            <button type="button" className="btn btn--sm btn--primary" onClick={applyDraft}><Search size={13} /> 查询</button>
+            <button type="button" className="btn btn--sm btn--primary" onClick={() => { if (searchMode === 'content') void runGrep(); else applyDraft(); }}><Search size={13} /> 查询</button>
             {activeFilterCount > 0 && <button type="button" className="btn btn--sm btn--ghost" onClick={resetFilters} title="清空筛选"><X size={13} /> 清空</button>}
             <button type="button" className={'btn btn--sm btn--ghost' + (showMore ? ' is-active' : '')} onClick={() => setShowMore((s) => !s)} title="更多筛选条件">
               更多 <ChevronDown size={13} className={'chev' + (showMore ? ' is-open' : '')} />
             </button>
+            <button type="button" className="btn btn--sm" onClick={() => setCompare({})} title="选择基准与目标进行比较"><GitCompareArrows size={13} /> 比较…</button>
           </div>
           <Collapse open={showMore}>
             <div className="hist-filters__row hist-filters__more">
@@ -437,8 +616,51 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
           </Collapse>
         </div>
 
+        {compareSel.length > 0 && (
+          <div className="hist-comparebar">
+            <GitCompareArrows size={13} />
+            <span className="hist-comparebar__pick mono" title={'已选：' + compareSel.join(' , ')}>
+              {compareSel.length === 2
+                ? `${commits.find((x) => x.sha === compareSel[0])?.shortSha ?? compareSel[0].slice(0, 7)} → ${commits.find((x) => x.sha === compareSel[1])?.shortSha ?? compareSel[1].slice(0, 7)}`
+                : commits.find((x) => x.sha === compareSel[0])?.shortSha ?? compareSel[0].slice(0, 7)}
+            </span>
+            {compareSel.length === 2 && (
+              <button type="button" className="btn btn--sm btn--primary" onClick={() => setCompare({ base: compareSel[0], head: compareSel[1], mode: 'commit' })}><GitCompareArrows size={13} /> 比较所选（2）</button>
+            )}
+            <span className="spacer" />
+            <button type="button" className="icon-btn icon-btn--sm" onClick={() => setCompareSel([])} title="清空所选" aria-label="清空所选"><X size={13} /></button>
+          </div>
+        )}
+
         <div className="hist-list__scroll">
-          {loading && commits.length === 0 ? (
+          {searchMode === 'content' ? (
+            <div className="grep-panel">
+              {grepLoading ? (
+                <div className="center-load"><Spinner /> 搜索文件内容…</div>
+              ) : grepError ? (
+                <div className="grep-panel__err"><ErrorNextSteps error={grepError} repo={repo} compact onRetry={() => void runGrep()} /></div>
+              ) : !grepResult ? (
+                <EmptyState icon={<FileSearch size={22} />} title="输入关键词搜索文件内容" />
+              ) : grepResult.matches.length === 0 ? (
+                <EmptyState icon={<FileSearch size={22} />} title={'没有匹配「' + grepResult.query + '」的内容'} />
+              ) : (
+                <>
+                  <div className="grep-meta">
+                    <span>{grepResult.matches.length} 条匹配</span>
+                    {grepResult.truncated && <span className="badge badge--amber" title="结果超过上限，仅显示前 200 条">已截断 · 前 200 条</span>}
+                    <span className="spacer" />
+                    <span className="muted small">{grepResult.ref ? '引用 ' + grepResult.ref : '工作区'}</span>
+                  </div>
+                  {grepResult.matches.slice(0, 200).map((m, i) => (
+                    <button key={m.path + ':' + m.line + ':' + i} type="button" className="grep-hit" onClick={() => openGrepHit(m)} title={m.path + ':' + m.line + ' — 点击打开文件'}>
+                      <span className="grep-hit__loc mono"><span className="grep-hit__path ellipsis">{m.path}</span><span className="grep-hit__line">:{m.line}</span></span>
+                      <span className="grep-hit__text mono ellipsis">{m.text}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          ) : loading && commits.length === 0 ? (
             <div className="center-load"><Spinner /> 读取提交历史…</div>
           ) : commits.length === 0 ? (
             <EmptyState icon={<GitCommitHorizontal size={22} />} title="没有符合条件的提交" />
@@ -457,8 +679,11 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
                     style={{ height: rowH }}
                     onClick={() => setSelectedSha(c.sha)}
                     role="button" tabIndex={0} aria-current={isSel ? 'true' : undefined}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
+                    onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
                   >
+                    <label className="hist-row__pick" title="选择此提交用于比较（最多 2 个）" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                      <input type="checkbox" className="diff-check" checked={compareSel.includes(c.sha)} onChange={() => toggleCompare(c.sha)} aria-label={'选择提交 ' + c.shortSha + ' 用于比较'} />
+                    </label>
                     <div className="hist-row__graph" style={{ width: graphWidth, flex: '0 0 ' + graphWidth + 'px' }}>
                       <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === headSha} selected={isSel} height={rowH} />
                     </div>
@@ -520,6 +745,11 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
                 <span className="stat-del">-{detail.stats.deletions}</span>
               </div>
               <div className="detail__actions">
+                <label className="detail-pick" title="选择此提交用于比较（最多 2 个）">
+                  <input type="checkbox" className="diff-check" checked={compareSel.includes(detail.sha)} onChange={() => toggleCompare(detail.sha)} />
+                  <span>选入比较</span>
+                </label>
+                <button type="button" className="btn btn--sm" onClick={() => setCompare({ base: detail.sha, head: 'HEAD', mode: 'commit' })} title="比较该提交与当前 HEAD"><GitCompareArrows size={13} /> 与当前版本比较</button>
                 <button type="button" className="btn btn--sm btn--primary" disabled={busy} onClick={() => setPrompt({ kind: 'branch', sha: detail.sha })}><GitBranch size={13} /> 新建分支</button>
                 <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setPrompt({ kind: 'tag', sha: detail.sha })}><Tag size={13} /> 打标签</button>
                 <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void doCherryPick()} title="把该提交的更改应用到当前分支"><Layers size={13} /> 挑选提交</button>
@@ -563,11 +793,30 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
                       <div className="code-panel__head">
                         <span className="mono ellipsis">{fileSel}</span>
                         <span className="spacer" />
+                        {showRestoreFile && (
+                          <button type="button" className="btn btn--sm btn--ghost" disabled={restoringFile} onClick={() => void doRestoreFile()} title="用 HEAD 中该文件的内容覆盖工作区文件（可撤销，暂存区不变）">
+                            {restoringFile ? <Spinner size={12} /> : <RotateCcw size={13} />} 恢复此文件到当前版本
+                          </button>
+                        )}
+                        <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFileHistory(fileSel)} title="查看该文件的提交历史"><History size={13} /> 历史</button>
                         <button type="button" className="icon-btn icon-btn--sm" title="关闭文件差异" aria-label="关闭文件差异" onClick={() => { setFileSel(null); setFileReq(null); }}><X size={13} /></button>
                       </div>
                       {fileDiffLoading ? <div className="center-load"><Spinner /> 正在读取文件差异…</div>
-                        : fileDiff ? <DiffView unified={fileDiff.unified} binary={fileDiff.binary} />
-                          : <div className="diff-empty">无法读取该文件的差异。</div>}
+                        : fileDiff ? (
+                          <DiffView
+                            unified={fileDiff.unified}
+                            binary={fileDiff.binary}
+                            image={{
+                              repo,
+                              oldSha: selCommitFile?.status === 'A' ? null : (detail.parents[0] ?? null),
+                              newSha: detail.sha,
+                              path: fileSel,
+                              oldPath: selCommitFile?.origPath ?? null,
+                              binary: fileDiff.binary,
+                              deleted: selCommitFile?.status === 'D',
+                            }}
+                          />
+                        ) : <div className="diff-empty">无法读取该文件的差异。</div>}
                     </div>
                   )}
                 </div>
@@ -616,6 +865,25 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
           </div>
         )}
       </section>
+
+      {compare && (
+        <ComparePanel
+          repo={repo}
+          base={compare.base}
+          head={compare.head}
+          mode={compare.mode}
+          onClose={() => setCompare(null)}
+          onDone={() => refresh()}
+        />
+      )}
+      {fileHistory && (
+        <FileHistoryModal
+          repo={repo}
+          path={fileHistory}
+          onClose={() => setFileHistory(null)}
+          onRefresh={() => refresh()}
+        />
+      )}
 
       {prompt && prompt.kind === 'branch' && (
         <PromptModal

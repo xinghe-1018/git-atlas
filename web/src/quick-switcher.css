@@ -520,3 +520,212 @@
     transition: none;
   }
 }
+
+/* ============================================================
+   键盘快捷键弹窗（ShortcutsModal）
+   ============================================================ */
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.shortcut-group {
+  min-width: 0;
+}
+
+.shortcut-group__title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.shortcut-row td {
+  padding: 7px 0;
+  vertical-align: middle;
+}
+
+.shortcut-row + .shortcut-row td {
+  border-top: 1px solid var(--border);
+}
+
+.shortcut-keys {
+  width: 148px;
+  padding-right: 12px !important;
+  white-space: nowrap;
+}
+
+.shortcut-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.shortcut-none {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.shortcut-label {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================
+   动作参数弹窗（ActionParamsModal）
+   ============================================================ */
+.aparam {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.aparam__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aparam__field--check {
+  gap: 4px;
+}
+
+.aparam__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.aparam__req {
+  color: var(--red);
+}
+
+.aparam__hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.aparam__input {
+  width: 100%;
+}
+
+.aparam__input.input--mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.aparam__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.aparam__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.aparam__field.is-invalid .aparam__label {
+  color: var(--red);
+}
+
+.aparam__input.is-invalid {
+  border-color: var(--red) !important;
+  box-shadow: 0 0 0 3px var(--red-soft) !important;
+}
+
+.aparam__error {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--red);
+}
+
+.aparam__alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--red-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.aparam__alert-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--red);
+}
+
+.aparam__alert-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.aparam__alert-msg {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.aparam__alert-detail {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.aparam__empty {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .shortcut-keys {
+    width: 124px;
+  }
+  .aparam__input {
+    font-size: 16px; /* avoids iOS focus zoom */
+  }
+}

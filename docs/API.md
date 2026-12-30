@@ -70,6 +70,8 @@
   - `staged=true`：从 `git diff --cached -- path` 取第 hunkIndex 个 hunk，反向 `git apply --cached -R` 取消暂存该 hunk。
   - 返回 `OpResult`；hunk 解析失败返回 400。
 - `POST /api/worktree/commit { repo, message, amend?, signoff?, allowEmpty?, noVerify? }` → `{ sha, subject, output }`
+- `POST /api/worktree/restore-file { repo, path, sha, all? }` → `OpResult`（`git restore --source=<sha> --worktree -- <path>`；`all:true` 追加 `--staged` 同时覆盖暂存区；改动前保存 WIP 快照，可撤销）
+- `POST /api/worktree/stage-lines { repo, path, hunkIndex, lines[], staged? }` → `OpResult`（按 diff 原始行号暂存/取消暂存所选行；`staged=true` 时反向应用）
 
 ## 历史 History
 - `GET /api/history/log?repo=&limit=100&skip=0&before=&ref=&search=&author=&path=&follow=` → `LogResult`（`nextCursor` 为下一页游标；`hasMore=false` 时为 `null`）

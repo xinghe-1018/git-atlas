@@ -335,6 +335,8 @@ html[data-mode='simple'] body { font-size: 13.5px; }
 .sm-error__icon { flex: none; margin-top: 2px; }
 .sm-error__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .sm-error__title { color: var(--red); font-weight: 600; overflow-wrap: anywhere; }
+.sm-error__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; }
+.sm-error__action-error { color: var(--red); font-size: 11.5px; line-height: 1.4; }
 .sm-details { color: var(--muted); font-size: 11.5px; }
 .sm-details summary { cursor: pointer; width: fit-content; user-select: none; }
 .sm-details summary:hover { color: var(--text-2); }
@@ -378,6 +380,9 @@ html[data-mode='simple'] body { font-size: 13.5px; }
 }
 .sm-loading--page { justify-content: center; padding: 36px 2px; }
 .sm-empty { padding: 14px 2px; color: var(--muted); font-size: 12.5px; }
+.sm-empty--project { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px 2px; }
+.sm-empty__text { color: var(--text-2); font-size: 13px; }
+.sm-empty__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sm-inline-error { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 
 /* ── now / save composer ───────────────────────────────── */
@@ -400,6 +405,20 @@ html[data-mode='simple'] body { font-size: 13.5px; }
   border-color: transparent;
   background: transparent;
 }
+.sm-identity-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+  border-radius: 8px;
+  background: var(--sm-warn-soft);
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.sm-identity-hint > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .sm-now__ok {
   display: inline-flex;
   align-items: center;
@@ -668,6 +687,7 @@ html[data-mode='simple'] body { font-size: 13.5px; }
   font-size: 11.5px;
 }
 .sm-detail__sha { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.sm-detail__compare { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; }
 .sm-detail__stat--add { color: var(--sm-ok); font-family: var(--mono); font-size: 11px; font-weight: 600; }
 .sm-detail__stat--del { color: var(--red); font-family: var(--mono); font-size: 11px; font-weight: 600; }
 .sm-detail__stat--none { color: var(--faint); font-size: 11px; }

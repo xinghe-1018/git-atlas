@@ -2,6 +2,9 @@ import type express from 'express';
 import { requireRepo } from '../git/repo.ts';
 import * as ops from '../git/ops.ts';
 import { runAction } from '../git/actions.ts';
+import { compareRefs, compareFile, grepHistory } from '../git/compare.ts';
+import { getSigningInfo, setSigningInfo } from '../git/signing.ts';
+import { getBlob } from '../git/history.ts';
 
 function postBody(req: express.Request): Record<string, unknown> {
   const b = req.body;
@@ -103,4 +106,37 @@ export function registerOpsRoutes(app: express.Express): void {
 
   // ---------- reflog ----------
   app.get('/api/reflog', async (req, res) => { res.json(await ops.listReflog(await getRepo(req), { limit: req.query.limit })); });
+
+  // ---------- history: compare / grep / blob ----------
+  app.get('/api/history/compare', async (req, res) => {
+    const repo = await getRepo(req);
+    res.json(await compareRefs(repo, { base: req.query.base, head: req.query.head, mode: req.query.mode }));
+  });
+  app.get('/api/history/compare-file', async (req, res) => {
+    const repo = await getRepo(req);
+    res.json(await compareFile(repo, { base: req.query.base, head: req.query.head, path: req.query.path, mode: req.query.mode }));
+  });
+  app.get('/api/history/grep', async (req, res) => {
+    const repo = await getRepo(req);
+    res.json(await grepHistory(repo, { q: req.query.q, query: req.query.query, ref: req.query.ref }));
+  });
+  app.get('/api/history/blob', async (req, res) => {
+    const repo = await getRepo(req);
+    const blob = await getBlob(repo, req.query.sha, req.query.path);
+    res.setHeader('Content-Type', blob.contentType);
+    res.setHeader('Content-Length', String(blob.data.length));
+    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    res.end(blob.data);
+  });
+
+  // ---------- worktree: line-level staging / restore file ----------
+  app.post('/api/worktree/stage-lines', async (req, res) => { res.json(await act(req, 'stage-lines')); });
+  app.post('/api/worktree/restore-file', async (req, res) => { res.json(await act(req, 'restore-file')); });
+
+  // ---------- signing ----------
+  app.get('/api/repo/signing', async (req, res) => { res.json(await getSigningInfo(await getRepo(req))); });
+  app.post('/api/repo/signing', async (req, res) => {
+    const { repo, body } = await postRepo(req);
+    res.json(await setSigningInfo(repo, body));
+  });
 }

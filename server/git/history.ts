@@ -11,7 +11,7 @@ import type { BlameLine, CommitDetail, CommitFile, CommitSummary, LogResult, Ref
 
 const FIELD = '\x00';
 const RECORD = '\x1e';
-const LOG_FORMAT = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%D%x1e';
+export const LOG_FORMAT = '--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%D%x1e';
 
 export function parseRefs(decor: string): RefLabel[] {
   const out: RefLabel[] = [];
@@ -46,7 +46,7 @@ export function parseRefs(decor: string): RefLabel[] {
   return out.filter((r) => { const k = r.type + ':' + r.name; if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
-function parseLogRecords(stdout: string): CommitSummary[] {
+export function parseLogRecords(stdout: string): CommitSummary[] {
   const commits: CommitSummary[] = [];
   for (const rawRecord of stdout.split(RECORD)) {
     const rec = rawRecord.replace(/^\r?\n/, '');
@@ -301,6 +301,66 @@ export async function getFileDiff(repo: string, rawSha: string, rawPath: string)
     // 提交内容不可变（按 sha 缓存）；路径校验已在上方完成。
     return { path: rel, unified: r.stdout, binary };
   });
+}
+
+
+const MAX_BLOB_BYTES = 10 * 1024 * 1024;
+
+export interface BlobResult {
+  data: Buffer;
+  contentType: string;
+  size: number;
+  sha: string;
+}
+
+function blobContentType(rel: string): string {
+  const base = rel.slice(rel.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+  switch (ext) {
+    case 'png': return 'image/png';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'gif': return 'image/gif';
+    case 'webp': return 'image/webp';
+    case 'svg': return 'image/svg+xml';
+    default: return 'application/octet-stream';
+  }
+}
+
+export async function getBlob(repo: string, rawSha: unknown, rawPath: unknown): Promise<BlobResult> {
+  const rel = normalizeRelPath(requireString(rawPath, 'path'));
+  const ref = safeRef(rawSha, 'sha');
+  const rev = await runGit(repo, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { silent: true });
+  const full = rev.stdout.trim();
+  if (rev.code !== 0 || !full) {
+    throw new HttpError(422, `无效的 sha：找不到提交 ${ref}`, { code: 'INVALID_REF', detail: rev.stderr.trim(), command: rev.command });
+  }
+  const tree = await runGit(repo, ['ls-tree', '-z', full, '--', rel], { silent: true });
+  if (tree.code !== 0 || !tree.stdout) {
+    throw new HttpError(404, `该提交中不存在文件：${rel}`, { code: 'FILE_NOT_FOUND' });
+  }
+  const entry = tree.stdout.split('\0').find((t) => t.length > 0) ?? '';
+  const tab = entry.indexOf('\t');
+  const left = (tab >= 0 ? entry.slice(0, tab) : entry).split(/\s+/);
+  const type = left[1] ?? '';
+  const blobSha = left[2] ?? '';
+  if (type !== 'blob' || !/^[0-9a-f]{40,64}$/.test(blobSha)) {
+    throw new HttpError(400, `只能读取文件，不能读取 ${type || '非文件'}：${rel}`, { code: 'NOT_A_FILE' });
+  }
+  const sizeRes = await runGit(repo, ['cat-file', '-s', blobSha], { silent: true });
+  const size = Number(sizeRes.stdout.trim());
+  if (sizeRes.code !== 0 || !Number.isFinite(size)) {
+    throw new HttpError(422, firstLine(sizeRes.stderr) || '读取文件大小失败', { code: 'GIT_FAILED', detail: sizeRes.stderr.trim(), command: sizeRes.command });
+  }
+  if (size > MAX_BLOB_BYTES) {
+    throw new HttpError(413, `文件过大（${size} 字节，上限 ${MAX_BLOB_BYTES} 字节）`, { code: 'BLOB_TOO_LARGE', size, limit: MAX_BLOB_BYTES });
+  }
+  const r = await runGit(repo, ['cat-file', 'blob', blobSha], { rawStdout: true, silent: true });
+  if (r.code !== 0 || !r.stdoutBuffer) {
+    throw new HttpError(422, firstLine(r.stderr) || '读取文件内容失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+  }
+  return { data: r.stdoutBuffer, contentType: blobContentType(rel), size, sha: full };
 }
 
 export async function getBlame(repo: string, rawPath: string, rawRev?: string, win?: { offset?: number; limit?: number }): Promise<{ lines: BlameLine[]; hasMore?: boolean }> {

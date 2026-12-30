@@ -2,6 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  CloudDownload,
   FolderGit2,
   FolderOpen,
   Github,
@@ -12,7 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import type { CatalogEntry, RepoInfo, WorktreeStatus } from '@shared/types';
+import { api, errorText, type RepoStatusEntry } from '../api';
 import { fmtDate, parentPath, relTime } from '../lib/format';
+import { getSettings, onSettingsChange } from '../lib/settings';
 import {
   RepoQuery,
   entriesWithLiveScan,
@@ -24,6 +29,7 @@ import {
 import { SmError } from '../views/simple/SmError';
 import { plainError, type PlainError } from '../views/simple/shared';
 import { GithubImportModal } from '../views/simple/GithubImportModal';
+import { useToast } from './Toast';
 import '../catalog.css';
 
 let autoScanClaimed = false;
@@ -39,12 +45,147 @@ function claimAutoScan(): boolean {
   return true;
 }
 
-const FILTERS: { key: CatalogFilter; label: string }[] = [
+type PanelFilter = CatalogFilter | 'attention';
+
+const FILTERS: { key: PanelFilter; label: string }[] = [
   { key: 'all', label: '全部' },
+  { key: 'attention', label: '需处理' },
   { key: 'pinned', label: '固定' },
   { key: 'recent', label: '最近' },
   { key: 'discovered', label: '本机' },
 ];
+
+const STATUS_TTL_MS = 30_000;
+const STATUS_RETRY_MS = 5_000;
+const STATUS_DEBOUNCE_MS = 400;
+// 后端 /api/repos/statuses 单次上限 100；自动/手动都只取前 100 个可打开条目。
+const STATUS_MAX_PATHS = 100;
+const STATUS_BATCH_SIZE = 40;
+const STATUS_MAX_SCAN_TOPUPS = 6;
+const MAX_VISIBLE_BADGES = 3;
+
+/** 模块级状态缓存：欢迎页/极简页/弹窗切换后 30s 内复用，避免每次挂载都请求状态接口。 */
+const statusCache = new Map<string, { status: RepoStatusEntry; at: number }>();
+const statusFailedAt = new Map<string, number>();
+
+/** 只对已加载、可打开且存在状态的条目判断是否需要处理。 */
+function needsAttention(status: RepoStatusEntry | undefined): boolean {
+  if (!status || !status.ok) return false;
+  return status.dirty > 0
+    || status.ahead > 0
+    || status.behind > 0
+    || status.conflicted > 0
+    || Boolean(status.operation);
+}
+
+function isStatusDue(path: string, now: number): boolean {
+  const cached = statusCache.get(path);
+  if (cached && now - cached.at < STATUS_TTL_MS) return false;
+  const failedAt = statusFailedAt.get(path);
+  if (failedAt != null && now - failedAt < STATUS_RETRY_MS) return false;
+  return true;
+}
+
+type StatusTone = 'danger' | 'warn' | 'accent';
+interface StatusBadge {
+  key: string;
+  label: string;
+  title: string;
+  tone: StatusTone;
+  icon?: 'up' | 'down';
+}
+
+const OPERATION_LABELS: Record<string, string> = {
+  merge: '合并中',
+  rebase: '变基中',
+  'cherry-pick': '拣选中',
+  revert: '还原中',
+  bisect: '二分中',
+};
+
+function operationLabel(operation: string): string {
+  return OPERATION_LABELS[operation.toLowerCase()] ?? operation;
+}
+
+/** 优先级：冲突/操作 > 未保存 > 待下载 > 待上传；全为 0 时返回空数组，行保持干净。 */
+function buildStatusBadges(status: RepoStatusEntry | undefined): StatusBadge[] {
+  if (!status || !status.ok) return [];
+  const badges: StatusBadge[] = [];
+  if (status.conflicted > 0) {
+    badges.push({
+      key: 'conflict',
+      label: `冲突 ${status.conflicted}`,
+      title: `${status.conflicted} 个文件有冲突，需要解决后再提交`,
+      tone: 'danger',
+    });
+  }
+  if (status.operation) {
+    const label = operationLabel(status.operation);
+    badges.push({
+      key: 'operation',
+      label,
+      title: `仓库${label}，请先完成或中止当前操作`,
+      tone: 'warn',
+    });
+  }
+  if (status.dirty > 0) {
+    badges.push({
+      key: 'dirty',
+      label: `未保存 ${status.dirty}`,
+      title: `${status.dirty} 个文件未提交`,
+      tone: 'warn',
+    });
+  }
+  if (status.behind > 0) {
+    badges.push({
+      key: 'behind',
+      label: `待下载 ${status.behind}`,
+      title: `落后远端 ${status.behind} 个提交，待下载（拉取）`,
+      tone: 'accent',
+      icon: 'down',
+    });
+  }
+  if (status.ahead > 0) {
+    badges.push({
+      key: 'ahead',
+      label: `待上传 ${status.ahead}`,
+      title: `领先远端 ${status.ahead} 个提交，待上传（推送）`,
+      tone: 'accent',
+      icon: 'up',
+    });
+  }
+  return badges;
+}
+
+function statusForEntry(entry: CatalogEntry): RepoStatusEntry | undefined {
+  if (!entry.openable || statusLabel(entry) !== null) return undefined;
+  return statusCache.get(entry.path)?.status;
+}
+
+function RepoStatusBadges({ badges }: { badges: StatusBadge[] }) {
+  if (badges.length === 0) return null;
+  const visible = badges.slice(0, MAX_VISIBLE_BADGES);
+  const hidden = badges.slice(MAX_VISIBLE_BADGES);
+  return (
+    <span className="cat-row__status">
+      {visible.map((badge) => (
+        <span key={badge.key} className={`cat-pill cat-pill--${badge.tone}`} title={badge.title}>
+          {badge.icon === 'down' && <ArrowDownToLine size={10} aria-hidden="true" />}
+          {badge.icon === 'up' && <ArrowUpFromLine size={10} aria-hidden="true" />}
+          {badge.label}
+        </span>
+      ))}
+      {hidden.length > 0 && (
+        <span
+          className="cat-pill cat-pill--more"
+          title={hidden.map((badge) => badge.title).join('；')}
+        >
+          +{hidden.length}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function statusLabel(entry: CatalogEntry): string | null {
   if (!entry.exists || entry.kind === 'missing') return '找不到';
@@ -70,14 +211,23 @@ export interface RepoCatalogPanelProps {
  */
 export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithubImport = false }: RepoCatalogPanelProps) {
   const snap = useRepoCatalog(store);
+  const toast = useToast();
   const [text, setText] = useState('');
-  const [filter, setFilter] = useState<CatalogFilter>('all');
+  const [filter, setFilter] = useState<PanelFilter>('all');
   const [activePath, setActivePath] = useState<string | null>(null);
   const [error, setError] = useState<PlainError | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [ghOpen, setGhOpen] = useState(false);
+  const [statusEnabled, setStatusEnabled] = useState(() => getSettings().welcomeStatus);
+  const [statusVersion, setStatusVersion] = useState(0);
+  const [checking, setChecking] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const bootedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const checkingRef = useRef(false);
+  const statusEpochRef = useRef(0);
+  const statusInFlightRef = useRef<Map<string, number>>(new Map());
+  const scanTopupsRef = useRef<{ scanId: string | null; count: number }>({ scanId: null, count: 0 });
   const uid = useId().replace(/:/g, '');
   const titleId = `cat-title-${uid}`;
   const listId = `cat-list-${uid}`;
@@ -109,11 +259,155 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
     };
   }, [store]);
 
-  const query = useMemo(() => new RepoQuery(text, filter), [text, filter]);
+  const query = useMemo(
+    () => new RepoQuery(text, filter === 'attention' ? 'all' : filter),
+    [text, filter],
+  );
   const entries = useMemo(() => entriesWithLiveScan(snap), [snap]);
   const savedPaths = useMemo(() => new Set(snap.entries.map((entry) => entry.path)), [snap.entries]);
-  const list = useMemo(() => query.apply(entries), [query, entries]);
-  const counts = useMemo(() => RepoQuery.counts(entries), [entries]);
+  const attentionCount = useMemo(
+    () => entries.reduce(
+      (count, entry) => count + (needsAttention(statusCache.get(entry.path)?.status) ? 1 : 0),
+      0,
+    ),
+    [entries, statusVersion],
+  );
+  const list = useMemo(() => {
+    if (filter === 'attention') {
+      return RepoQuery.sort(
+        entries.filter((entry) => query.matches(entry) && needsAttention(statusCache.get(entry.path)?.status)),
+      );
+    }
+    return query.apply(entries);
+  }, [query, entries, filter, statusVersion]);
+  const counts = useMemo(
+    () => ({ ...RepoQuery.counts(entries), attention: attentionCount }),
+    [entries, attentionCount],
+  );
+  const statusTargets = useMemo(
+    () => entries
+      .filter((entry) => entry.openable && statusLabel(entry) === null)
+      .slice(0, STATUS_MAX_PATHS)
+      .map((entry) => entry.path),
+    [entries],
+  );
+  const statusTargetKey = statusTargets.join('\n');
+
+  // 设置变化：欢迎页状态自动检查开关；同时在挂载时同步一次，防其他标签页/弹窗写入后本组件错过事件。
+  useEffect(() => {
+    const current = getSettings().welcomeStatus;
+    if (current !== statusEnabled) setStatusEnabled(current);
+    return onSettingsChange((next) => {
+      setStatusEnabled(next.welcomeStatus);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      statusEpochRef.current += 1;
+    };
+  }, []);
+
+  // 关闭自动检查时作废尚未返回的自动请求；已显示的状态缓存保留，不阻塞列表。
+  useEffect(() => {
+    if (!statusEnabled) statusEpochRef.current += 1;
+  }, [statusEnabled]);
+
+  const applyStatuses = (paths: string[], statuses: RepoStatusEntry[]) => {
+    const now = Date.now();
+    const byPath = new Map<string, RepoStatusEntry>();
+    for (const status of statuses) byPath.set(status.path, status);
+    const seen = new Set<string>();
+    for (const path of paths) {
+      const lower = path.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      const status = byPath.get(path) ?? statuses.find((item) => item.path.toLowerCase() === lower);
+      if (status) {
+        statusCache.set(path, { status, at: now });
+        if (status.ok) statusFailedAt.delete(path);
+        else statusFailedAt.set(path, now);
+      } else {
+        statusFailedAt.set(path, now);
+      }
+    }
+  };
+
+  const markStatusesFailed = (paths: string[]) => {
+    const now = Date.now();
+    for (const path of paths) statusFailedAt.set(path, now);
+  };
+
+  const acquireStatusInFlight = (paths: string[]) => {
+    for (const path of paths) {
+      statusInFlightRef.current.set(path, (statusInFlightRef.current.get(path) ?? 0) + 1);
+    }
+  };
+
+  const releaseStatusInFlight = (paths: string[]) => {
+    for (const path of paths) {
+      const next = (statusInFlightRef.current.get(path) ?? 0) - 1;
+      if (next > 0) statusInFlightRef.current.set(path, next);
+      else statusInFlightRef.current.delete(path);
+    }
+  };
+
+  const fetchStatusesAuto = async (paths: string[]) => {
+    const epoch = statusEpochRef.current;
+    const stillAllowed = () => mountedRef.current
+      && statusEpochRef.current === epoch
+      && getSettings().welcomeStatus;
+    acquireStatusInFlight(paths);
+    try {
+      for (let offset = 0; offset < paths.length; offset += STATUS_BATCH_SIZE) {
+        if (!stillAllowed()) return;
+        const chunk = paths.slice(offset, offset + STATUS_BATCH_SIZE);
+        try {
+          const result = await api.repoStatuses(chunk, false);
+          if (!stillAllowed()) return;
+          applyStatuses(chunk, result?.statuses ?? []);
+          setStatusVersion((version) => version + 1);
+        } catch {
+          if (!stillAllowed()) return;
+          markStatusesFailed(chunk);
+        }
+      }
+    } finally {
+      releaseStatusInFlight(paths);
+    }
+  };
+
+  // 自动懒加载状态：列表稳定/扫描分步补查，400ms 防抖，最多 120 项；单项或整批失败静默忽略。
+  useEffect(() => {
+    if (!statusEnabled || statusTargets.length === 0) return;
+    const now = Date.now();
+    const pending = statusTargets.filter(
+      (path) => isStatusDue(path, now) && (statusInFlightRef.current.get(path) ?? 0) === 0,
+    );
+    if (pending.length === 0) return;
+    if (scanning) {
+      const scanKey = snap.scan?.scanId ?? null;
+      if (scanTopupsRef.current.scanId !== scanKey) {
+        scanTopupsRef.current = { scanId: scanKey, count: 0 };
+      }
+      if (scanTopupsRef.current.count >= STATUS_MAX_SCAN_TOPUPS) return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || !getSettings().welcomeStatus) return;
+      const fireNow = Date.now();
+      const fresh = pending.filter(
+        (path) => isStatusDue(path, fireNow) && (statusInFlightRef.current.get(path) ?? 0) === 0,
+      );
+      if (fresh.length === 0) return;
+      if (scanning) scanTopupsRef.current.count += 1;
+      void fetchStatusesAuto(fresh);
+    }, STATUS_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusTargetKey, statusEnabled, scanning, snap.scan?.scanId, statusVersion]);
 
   // 过滤后当前高亮项消失时清掉，避免 Enter 打开看不见的行。
   useEffect(() => {
@@ -192,6 +486,41 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
     }
   };
 
+  const handleCheckUpdates = async () => {
+    if (checkingRef.current) return;
+    const paths = statusTargets;
+    if (paths.length === 0) return;
+    checkingRef.current = true;
+    setChecking(true);
+    // 手动检查优先：作废正在返回的自动检查结果，避免旧数据覆盖新结果。
+    statusEpochRef.current += 1;
+    acquireStatusInFlight(paths);
+    try {
+      const result = await api.repoStatuses(paths, true);
+      if (!mountedRef.current) return;
+      const statuses = result?.statuses ?? [];
+      applyStatuses(paths, statuses);
+      setStatusVersion((version) => version + 1);
+      const remoteFailed = statuses.filter(
+        (status) => Boolean(status.fetchError) || status.fetched === false,
+      ).length;
+      toast.success(
+        '已检查更新',
+        remoteFailed > 0 ? `${remoteFailed} 个项目无法连接远端` : undefined,
+      );
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(errorText(err));
+        // 手动检查失败后让自动懒加载在防抖后接回尚未拿到的状态。
+        setStatusVersion((version) => version + 1);
+      }
+    } finally {
+      releaseStatusInFlight(paths);
+      checkingRef.current = false;
+      if (mountedRef.current) setChecking(false);
+    }
+  };
+
   const handleSearchKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
     switch (event.key) {
@@ -256,6 +585,20 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
               <span>GitHub 导入</span>
             </button>
           )}
+          <button
+            type="button"
+            className="cat-scan cat-check"
+            onClick={() => void handleCheckUpdates()}
+            disabled={checking || !snap.loaded || statusTargets.length === 0}
+            aria-label="检查更新"
+            title={checking ? '正在检查更新…' : '检查更新'}
+            aria-busy={checking || undefined}
+          >
+            {checking
+              ? <Loader2 className="cat-spin" size={12} aria-hidden="true" />
+              : <CloudDownload size={12} aria-hidden="true" />}
+            <span>{checking ? '检查中…' : '检查更新'}</span>
+          </button>
           <button
             type="button"
             className="cat-scan"
@@ -413,6 +756,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
             const badge = statusLabel(entry);
             const badgeTone = missing ? 'cat-badge--bad' : 'cat-badge--warn';
             const discovered = entry.sources.includes('discovered');
+            const repoBadges = buildStatusBadges(statusForEntry(entry));
             const canRemove = entry.sources.includes('recent') || entry.sources.includes('pinned');
             const pinPending = snap.pendingPaths.includes(entry.path);
             const opening = snap.openingPath === entry.path;
@@ -456,6 +800,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
                     <span className="cat-row__line">
                       <span className="cat-row__name">{entry.name}</span>
                       {badge && <span className={`cat-badge ${badgeTone}`}>{badge}</span>}
+                      <RepoStatusBadges badges={repoBadges} />
                       {discovered && <span className="cat-badge cat-badge--disc">本机</span>}
                     </span>
                     <span className="cat-row__path" title={entry.path}>{location}</span>
@@ -502,7 +847,9 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore, hideGithu
       {showEmpty && (
         <div className="cat-empty" role="status">
           {entries.length > 0
-            ? '没有匹配的项目'
+            ? filter === 'attention' && text.trim() === ''
+              ? '没有需要处理的项目'
+              : '没有匹配的项目'
             : scanning
               ? '正在查找本机项目…'
               : '还没有项目'}

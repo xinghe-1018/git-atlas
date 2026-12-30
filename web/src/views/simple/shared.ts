@@ -14,6 +14,8 @@ export interface SimpleViewProps {
 export interface PlainError {
   title: string;
   detail?: string;
+  /** 给错误区的下一步按钮用：身份缺失 / 远端有更新 / 认证失败 / 网络 / 冲突。 */
+  kind?: 'identity' | 'update' | 'auth' | 'network' | 'conflict' | 'other';
 }
 
 /** 把 Git / 接口错误翻成一句日常中文，原始信息收进「详情」。 */
@@ -40,6 +42,7 @@ export function plainError(err: unknown, fallback: string): PlainError {
   const reason = typeof rec?.reason === 'string' ? rec.reason : undefined;
   const skipped = typeof rec?.skipped === 'string' ? rec.skipped : undefined;
   let title = fallback;
+  let kind: PlainError['kind'] = 'other';
   if (isWriteBusyError(err)) {
     title = typeof rec?.message === 'string' && rec.message
       ? rec.message
@@ -47,7 +50,8 @@ export function plainError(err: unknown, fallback: string): PlainError {
   } else if (code && code.startsWith('GITHUB_')) {
     title = (err instanceof ApiError && err.message) || fallback;
   } else if (code === 'IDENTITY_MISSING') {
-    title = '还没有设置名字和邮箱，请到专业模式里设置。';
+    title = '还没有设置名字和邮箱。';
+    kind = 'identity';
   } else if (code === 'UNDO_NOT_SAVE') {
     title = '只能撤销最近一次由这里完成的保存。';
   } else if (code === 'HEAD_MOVED') {
@@ -74,32 +78,41 @@ export function plainError(err: unknown, fallback: string): PlainError {
     title = '没能整理这些修改，请再试一次。';
   } else if (code === 'PUSH_REJECTED') {
     title = '网上有更新的内容，先下载再上传。';
+    kind = 'update';
   } else if (code === 'PUSH_AUTH_FAILED') {
     title = '登录失败，请检查账号或权限。';
+    kind = 'auth';
   } else if (code === 'PUSH_NETWORK') {
     title = '连不上网络，请检查后再试。';
+    kind = 'network';
   } else if (skipped === 'NO_REMOTE') {
     title = '还没有连接到网上。';
   } else if (skipped === 'NO_BRANCH' || skipped === 'DETACHED_HEAD') {
     title = '当前不在分支上，不能上传。';
   } else if (skipped === 'BEHIND') {
     title = '网上有更新的内容，先下载再上传。';
+    kind = 'update';
   } else if (skipped === 'AMBIGUOUS_REMOTE') {
     title = '有多个网上保存位置，请到专业模式里选择。';
   } else if (/rejected|non-fast-forward|fetch first|behind/i.test(raw)) {
     title = '网上有更新的内容，先下载再上传。';
+    kind = 'update';
   } else if (/could not resolve host|unable to access|failed to connect|timed out|network is unreachable|connection refused|Failed to fetch/i.test(raw)) {
     title = '连不上网络，请检查后再试。';
+    kind = 'network';
   } else if (/Authentication failed|could not read Username|Permission denied|403|401|access denied/i.test(raw)) {
     title = '登录失败，请检查账号或权限。';
+    kind = 'auth';
   } else if (/conflict/i.test(raw)) {
     title = '两边改到了同一处，需要先解决冲突。';
+    kind = 'conflict';
   } else if (/not a git repository/i.test(raw)) {
     title = '这个文件夹不是项目。';
   } else if (/nothing to commit|no changes added/i.test(raw)) {
     title = '没有新的修改需要保存。';
   } else if (/Please tell me who you are|unable to auto-detect email|empty ident/i.test(raw)) {
-    title = '还没有设置名字和邮箱，请到专业模式里设置。';
+    title = '还没有设置名字和邮箱。';
+    kind = 'identity';
   } else if (/no upstream|has no upstream|no tracking/i.test(raw)) {
     title = '还没有连接到网上。';
   } else if (/already exists/i.test(raw)) {
@@ -119,7 +132,7 @@ export function plainError(err: unknown, fallback: string): PlainError {
     if (parts.length > 0) full = parts.join('\n');
     else if (typeof rec.message === 'string') full = rec.message;
   }
-  return { title, detail: isWriteBusyError(err) ? undefined : (full && full !== title ? full : undefined) };
+  return { title, detail: isWriteBusyError(err) ? undefined : (full && full !== title ? full : undefined), kind };
 }
 
 export type PlainTone = 'mod' | 'add' | 'del' | 'conf' | 'other';

@@ -9,6 +9,10 @@ import { getLog, getCommitDetail, getFileDiff, getBlame } from '../git/history.t
 import { getJournal, getJournalEntry, clearJournal } from '../git/exec.ts';
 import { getSnapshot } from '../git/session.ts';
 import { runAction } from '../git/actions.ts';
+import { getIdentity, setIdentity } from '../git/identity.ts';
+import { readRepoFile, writeRepoFile, listRepoFiles } from '../git/workspace-fs.ts';
+import { openRepoExternal } from '../git/external-open.ts';
+import { getLfsInfo, pullLfs } from '../git/lfs.ts';
 import type { JournalEntry, JournalSummaryEntry } from '../../shared/types.ts';
 
 const JOURNAL_SUMMARY_OUTPUT = 200;
@@ -46,6 +50,12 @@ function q(req: express.Request, key: string): string | undefined {
 
 function repoFromQuery(req: express.Request): Promise<string> {
   return requireRepo(q(req, 'repo'));
+}
+
+function bodyObject(req: express.Request): Record<string, unknown> {
+  const b = req.body;
+  if (b && typeof b === 'object' && !Array.isArray(b)) return b as Record<string, unknown>;
+  return {};
 }
 
 export function registerCoreRoutes(app: express.Express): void {
@@ -179,5 +189,58 @@ export function registerCoreRoutes(app: express.Express): void {
   app.delete('/api/journal', (_req, res) => {
     clearJournal();
     res.json({ ok: true });
+  });
+
+  // ---- identity (repo/global git user.name + user.email) ----
+  app.get('/api/settings/identity', async (req, res) => {
+    const repo = await repoFromQuery(req);
+    res.json(await getIdentity(repo));
+  });
+
+  app.post('/api/settings/identity', async (req, res) => {
+    const body = bodyObject(req);
+    const repo = await requireRepo(body.repo);
+    res.json(await setIdentity(repo, body));
+  });
+
+  // ---- workspace files (safe read/write + path listing for quick open) ----
+  app.get('/api/fs/read', async (req, res) => {
+    const repo = await repoFromQuery(req);
+    const p = q(req, 'path');
+    if (typeof p !== 'string' || p.length === 0) throw badRequest('缺少参数 path');
+    res.json(await readRepoFile(repo, p));
+  });
+
+  app.get('/api/fs/files', async (req, res) => {
+    const repo = await repoFromQuery(req);
+    res.json({ files: await listRepoFiles(repo) });
+  });
+
+  app.post('/api/fs/write', async (req, res) => {
+    const body = bodyObject(req);
+    const repo = await requireRepo(body.repo);
+    if (typeof body.path !== 'string' || body.path.length === 0) throw badRequest('缺少参数 path');
+    if (typeof body.content !== 'string') throw badRequest('content 必须是字符串');
+    if (body.create !== undefined && typeof body.create !== 'boolean') throw badRequest('create 必须是布尔值');
+    res.json(await writeRepoFile(repo, body.path, body.content, body.create === true));
+  });
+
+  // ---- open in explorer / editor ----
+  app.post('/api/repo/open-external', async (req, res) => {
+    const body = bodyObject(req);
+    const repo = await requireRepo(body.repo);
+    res.json(await openRepoExternal(repo, { path: body.path, target: body.target }));
+  });
+
+  // ---- Git LFS status + pull ----
+  app.get('/api/lfs', async (req, res) => {
+    const repo = await repoFromQuery(req);
+    res.json(await getLfsInfo(repo));
+  });
+
+  app.post('/api/lfs/pull', async (req, res) => {
+    const body = bodyObject(req);
+    const repo = await requireRepo(body.repo);
+    res.json(await pullLfs(repo));
   });
 }

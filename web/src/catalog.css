@@ -36,6 +36,7 @@
   margin-bottom: 8px;
 }
 .cat-head__title {
+  flex: none;
   margin: 0;
   display: flex;
   align-items: center;
@@ -63,7 +64,8 @@
   font-variant-numeric: tabular-nums;
 }
 .cat-head__actions {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -150,12 +152,17 @@
 .cat-chips {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   min-height: 24px;
   margin-top: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
+.cat-chips::-webkit-scrollbar { display: none; }
 .cat-chip {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -191,6 +198,7 @@
 }
 .cat-chip--on .cat-chip__count { color: var(--text-2); }
 .cat-count {
+  flex: none;
   margin-left: auto;
   padding-left: 6px;
   color: var(--faint);
@@ -352,6 +360,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex-wrap: nowrap;
 }
 .cat-row__name {
   min-width: 0;
@@ -457,6 +466,55 @@
   border-color: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+/* ── repo status pills ─────────────────────────────────── */
+.cat-row__status {
+  flex: none;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+}
+.cat-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cat-pill svg { flex: none; }
+.cat-pill--danger {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 30%, transparent);
+}
+.cat-pill--warn {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 28%, transparent);
+}
+.cat-pill--accent {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.cat-pill--more {
+  padding: 0 5px;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-weight: 550;
+}
+
 .cat-empty {
   margin-top: 8px;
   padding: 18px 2px;
@@ -534,6 +592,14 @@
     min-height: 46px;
     padding-top: 8px;
     padding-bottom: 8px;
+  }
+  .cat-row__line { flex-wrap: wrap; row-gap: 3px; }
+  .cat-row__status {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    overflow: visible;
+    max-width: 100%;
   }
   .cat-row__time { display: none; }
   .cat-iconbtn { width: 32px; height: 32px; }

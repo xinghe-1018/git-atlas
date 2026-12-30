@@ -2,12 +2,14 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import {
   Activity, AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
-  FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Sparkles, Tag, Wrench,
+  FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Settings, Sparkles, Tag, Wrench,
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ViewKey } from '../../view-types';
 import { Menu } from '../../components/Menu';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { FileEditorModal } from '../../components/FileEditorModal';
+import { openSettings } from '../../lib/settings';
 import { SmLogo } from './SmLogo';
 import { SmError } from './SmError';
 import { SimpleComposer } from './SimpleComposer';
@@ -19,6 +21,10 @@ import { operationWord, plainError, type PlainError, type SimpleViewProps } from
 import { clearCommitDraft, loadCommitDraft, saveCommitDraft } from '../../lib/drafts';
 
 const InsightsView = lazy(() => import('../InsightsView').then((m) => ({ default: m.InsightsView })));
+// 版本对比面板由 fe-history 提供，首次打开时按需加载。
+const ComparePanel = lazy(() => import('../../components/ComparePanel').then((m) => ({ default: m.ComparePanel })));
+
+interface CompareRequest { repo: string; base: string; head: string; mode: 'branch' | 'commit' }
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
@@ -41,6 +47,8 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   const [draft, setDraftState] = useState(() => loadCommitDraft(repo, info.branch));
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [editorPath, setEditorPath] = useState<{ path: string | null } | null>(null);
+  const [compare, setCompare] = useState<CompareRequest | null>(null);
   const [error, setError] = useState<PlainError | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [localInsights, setLocalInsights] = useState(!!initialInsights);
@@ -75,6 +83,29 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
     const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // 版本对比：由时间线（或其它视图）派发，校验 repo 后再打开；极简模式只响应当前项目。
+  useEffect(() => {
+    function onCompare(e: Event) {
+      const d = (e as CustomEvent).detail as { repo?: string; base?: string; head?: string; mode?: string } | undefined;
+      if (!d || d.repo !== repo || !d.base) return;
+      setCompare({ repo, base: d.base, head: d.head || 'HEAD', mode: d.mode === 'commit' ? 'commit' : 'branch' });
+    }
+    window.addEventListener('gitatlas:compare', onCompare);
+    return () => window.removeEventListener('gitatlas:compare', onCompare);
+  }, [repo]);
+
+  // Ctrl+P 打开文件：由命令面板派发，detail.path 指定仓库内路径。
+  useEffect(() => {
+    function onOpenFile(e: Event) {
+      const d = (e as CustomEvent).detail as { path?: string; repo?: string } | undefined;
+      if (!d || typeof d.path !== 'string' || !d.path) return;
+      if (d.repo && d.repo !== repo) return;
+      setEditorPath({ path: d.path });
+    }
+    window.addEventListener('gitatlas:open-file', onOpenFile);
+    return () => window.removeEventListener('gitatlas:open-file', onOpenFile);
+  }, [repo]);
 
   // 消费一次「导入完成 → 打开项目数据」标记，之后切模式或返回工作台不会再次自动打开。
   useEffect(() => {
@@ -316,6 +347,7 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
                 { label: '冲突处理', icon: <AlertTriangle size={14} />, onClick: () => onEnterPro('conflicts') },
                 { label: '高级工具', icon: <Wrench size={14} />, onClick: () => onEnterPro('tools') },
                 { label: '操作记录', icon: <ScrollText size={14} />, onClick: () => onEnterPro('journal') },
+                { label: '设置', icon: <Settings size={14} />, onClick: () => openSettings('general') },
                 'sep',
                 { label: '专业模式', icon: <Sparkles size={14} />, onClick: () => onEnterPro('working') },
               ]}
@@ -339,7 +371,15 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
               <span>{notice.text}</span>
             </div>
           )}
-          {error && <SmError error={error} onDismiss={() => setError(null)} />}
+          {error && (
+            <SmError
+              error={error}
+              onDismiss={() => setError(null)}
+              repo={repo}
+              onDone={refresh}
+              onOpenRemotes={() => onEnterPro('remotes')}
+            />
+          )}
 
           {!status ? (
             <div className="sm-loading sm-loading--page">
@@ -351,7 +391,7 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
             <SimpleComposer {...viewProps} draft={draft} onDraftChange={setDraft} onNotice={showNotice} />
           )}
 
-          <SimpleTimeline repo={repo} revision={revision} />
+          <SimpleTimeline repo={repo} revision={revision} onNewFile={() => setEditorPath({ path: null })} onOpenPro={onEnterPro} />
           </>
           )}
         </div>
@@ -379,6 +419,29 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
           refresh={refresh}
           onDone={(text) => showNotice(text)}
         />
+      )}
+
+      {editorPath && (
+        <FileEditorModal
+          repo={repo}
+          path={editorPath.path}
+          initialContent={editorPath.path === null ? '' : undefined}
+          onClose={() => setEditorPath(null)}
+          onSaved={() => { refresh(); }}
+        />
+      )}
+
+      {compare && (
+        <Suspense fallback={null}>
+          <ComparePanel
+            repo={compare.repo}
+            base={compare.base}
+            head={compare.head}
+            mode={compare.mode}
+            onClose={() => setCompare(null)}
+            onDone={() => refresh()}
+          />
+        </Suspense>
       )}
     </div>
   );

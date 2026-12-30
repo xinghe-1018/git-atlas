@@ -2,6 +2,7 @@ import type express from 'express';
 import { getDefaultCatalog, stateDir } from '../git/repo.ts';
 import { RepoDiscoveryService } from '../git/discovery-service.ts';
 import type { RepoCatalog } from '../git/catalog.ts';
+import { getRepoStatuses } from '../git/repo-statuses.ts';
 
 export interface ReposRuntime {
   dir: string;
@@ -64,5 +65,9 @@ export function registerRepoRoutes(app: express.Express): void {
   app.post('/api/repos/scan-roots/remove', (req, res) => {
     const { catalog } = getReposRuntime();
     res.json({ ok: true, scanRoots: catalog.removeScanRoot(req.body?.root) });
+  });
+
+  app.post('/api/repos/statuses', async (req, res) => {
+    res.json(await getRepoStatuses(req.body));
   });
 }

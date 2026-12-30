@@ -203,7 +203,9 @@ test('tags: create lightweight/annotated, list, force, delete', async () => {
   assert.equal(t1.annotated, false);
   assert.equal(t2.annotated, true);
   assert.equal(t2.message, 'Release 2.0');
-  assert.ok(t2.sha.length >= 40);
+  assert.equal(t2.sha, head);
+  assert.equal(t2.shortSha, head.slice(0, 7));
+  assert.equal(t1.sha, head);
 
   const forced = await ops.createTag(repo, { name: 'v1.0', message: 'forced', force: true });
   assert.equal(forced.ok, true);

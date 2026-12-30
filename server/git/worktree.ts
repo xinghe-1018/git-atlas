@@ -8,6 +8,7 @@ import { HttpError, badRequest, firstLine } from '../errors.ts';
 import { requireString, safeRef } from './repo.ts';
 import { toRepoRelPath, assertRepoPath, absRepoPath } from './paths.ts';
 import type { DiffResult, OpResult, WorktreeStatus } from '../../shared/types.ts';
+import { getSigningInfo } from './signing.ts';
 
 export function toPosix(p: string): string {
   return p.split(path.sep).join('/');
@@ -245,6 +246,149 @@ export async function stageHunk(repo: string, input: { path?: unknown; hunkIndex
   return { ok: true, output: r.stdout + r.stderr, message: fromStaged ? '已取消暂存该块' : '已暂存该块' };
 }
 
+
+interface RawUnifiedHunk {
+  header: string;
+  body: string[];
+}
+
+function splitRawHunks(diff: string): { header: string; hunks: RawUnifiedHunk[] } {
+  const lines = diff.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  const first = lines.findIndex((l) => l.startsWith('@@ '));
+  if (first < 0) return { header: lines.join('\n'), hunks: [] };
+  const header = lines.slice(0, first).join('\n');
+  const hunks: RawUnifiedHunk[] = [];
+  let cur: RawUnifiedHunk | null = null;
+  for (let i = first; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('@@ ')) {
+      if (cur) hunks.push(cur);
+      cur = { header: l, body: [] };
+    } else if (cur) {
+      cur.body.push(l);
+    }
+  }
+  if (cur) hunks.push(cur);
+  return { header, hunks };
+}
+
+function parseStrictIndex(raw: unknown, field: string): number {
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 0) throw badRequest(`无效的 ${field}`);
+    return raw;
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) return Number(raw.trim());
+  throw badRequest(`无效的 ${field}`);
+}
+
+export async function stageLines(repo: string, input: { path?: unknown; hunkIndex?: unknown; lines?: unknown; staged?: unknown }): Promise<OpResult> {
+  const rel = normalizeRelPath(requireString(input.path, 'path'));
+  await assertRepoPath(repo, rel);
+  const hunkIndex = parseStrictIndex(input.hunkIndex, 'hunkIndex');
+  const fromStaged = input.staged === true;
+  if (!Array.isArray(input.lines) || input.lines.length === 0) throw badRequest('lines 必须是非空数组');
+  const selected = new Set<number>();
+  for (const raw of input.lines) {
+    const idx = parseStrictIndex(raw, 'lines 索引');
+    if (selected.has(idx)) continue;
+    selected.add(idx);
+  }
+
+  const diffArgs = fromStaged
+    ? ['diff', '--cached', '--no-color', '--no-ext-diff', '--unified=3', '--', rel]
+    : ['diff', '--no-color', '--no-ext-diff', '--unified=3', '--', rel];
+  const diffRes = await runGit(repo, diffArgs);
+  if (diffRes.code !== 0 && diffRes.code !== 1) {
+    throw new HttpError(422, firstLine(diffRes.stderr) || '读取 diff 失败', { detail: diffRes.stderr, command: diffRes.command });
+  }
+  const { header, hunks } = splitRawHunks(diffRes.stdout);
+  if (hunks.length === 0) throw badRequest('该文件没有可暂存的行级改动');
+  if (hunkIndex >= hunks.length) throw badRequest(`hunk 不存在（索引 ${hunkIndex}，共 ${hunks.length} 个）`);
+  const hunk = hunks[hunkIndex];
+
+  let selectedChange = 0;
+  for (const idx of selected) {
+    if (idx < 0 || idx >= hunk.body.length) throw badRequest(`行索引超出范围：${idx}（hunk 共 ${hunk.body.length} 行）`);
+    const first = hunk.body[idx][0];
+    if (first !== '+' && first !== '-') throw badRequest(`只能选择新增或删除行：索引 ${idx}`);
+    selectedChange += 1;
+  }
+  if (selectedChange === 0) throw badRequest('至少选择一行新增或删除的改动');
+
+  const outBody: string[] = [];
+  let prevDropped = false;
+  for (let i = 0; i < hunk.body.length; i++) {
+    const line = hunk.body[i];
+    const tag = line[0];
+    if (tag === '\\') {
+      if (!prevDropped) outBody.push(line);
+      continue; // 标记行不改变 prevDropped：它总是紧跟上一行
+    }
+    let keep = true;
+    let out = line;
+    if (selected.has(i)) {
+      keep = tag === '+' || tag === '-';
+    } else if (tag === '-') {
+      if (fromStaged) keep = false;
+      else out = ' ' + line.slice(1);
+    } else if (tag === '+') {
+      if (fromStaged) out = ' ' + line.slice(1);
+      else keep = false;
+    }
+    if (keep) outBody.push(out);
+    prevDropped = !keep;
+  }
+
+  const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(hunk.header);
+  if (!m) throw new HttpError(422, '无法解析 hunk 头', { code: 'GIT_FAILED' });
+  let oldCount = 0;
+  let newCount = 0;
+  for (const line of outBody) {
+    if (line.startsWith(' ')) { oldCount += 1; newCount += 1; }
+    else if (line.startsWith('-')) oldCount += 1;
+    else if (line.startsWith('+')) newCount += 1;
+  }
+  const newHeader = `@@ -${m[1]},${oldCount} +${m[3]},${newCount} @@${m[5] ?? ''}`;
+  const patch = `${header}\n${newHeader}\n${outBody.join('\n')}\n`;
+  const applyArgs = ['apply', '--cached', '--whitespace=nowarn', '--recount', ...(fromStaged ? ['-R'] : []), '-'];
+  const r = await runGit(repo, applyArgs, { input: patch });
+  if (r.code !== 0) {
+    throw new HttpError(422, firstLine(r.stderr) || '应用行级改动失败（文件可能已变化，请刷新后重试）', { detail: r.stderr, command: r.command });
+  }
+  return { ok: true, output: r.stdout + r.stderr, message: fromStaged ? '已取消暂存所选行' : '已暂存所选行' };
+}
+
+export async function restoreFile(repo: string, input: { path?: unknown; sha?: unknown; all?: unknown }): Promise<OpResult> {
+  const rel = normalizeRelPath(requireString(input.path, 'path'));
+  await assertRepoPath(repo, rel);
+  const ref = safeRef(input.sha, 'sha');
+  const rev = await runGit(repo, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { silent: true });
+  const full = rev.stdout.trim();
+  if (rev.code !== 0 || !full) {
+    throw new HttpError(422, `无效的 sha：找不到提交 ${ref}`, { code: 'INVALID_REF', detail: rev.stderr.trim(), command: rev.command });
+  }
+  const tree = await runGit(repo, ['ls-tree', '-z', full, '--', rel], { silent: true });
+  if (tree.code !== 0 || !tree.stdout) {
+    throw new HttpError(404, `该提交中不存在文件：${rel}`, { code: 'FILE_NOT_FOUND' });
+  }
+  const entry = tree.stdout.split('\0').find((t) => t.length > 0) ?? '';
+  const type = entry.split(/\s+/)[1] ?? '';
+  if (type !== 'blob') {
+    throw new HttpError(400, `只能恢复文件，不能恢复 ${type || '非文件'}：${rel}`, { code: 'NOT_A_FILE' });
+  }
+  // all=true：同时覆盖暂存区与工作区，用于「恢复此文件到当前版本 / 恢复到此版本」。
+  // 不传时只改工作区（index 不变），保持给脚本/API 调用的原有语义。
+  const args = ['restore', `--source=${full}`];
+  if (input.all === true) args.push('--staged');
+  args.push('--worktree', '--', rel);
+  const r = await runGit(repo, args);
+  if (r.code !== 0) {
+    throw new HttpError(422, firstLine(r.stderr) || '恢复文件失败', { code: 'GIT_FAILED', detail: r.stderr.trim(), command: r.command });
+  }
+  return { ok: true, output: (r.stdout + r.stderr).trim(), message: `已把 ${rel} 恢复为 ${full.slice(0, 7)} 的版本` };
+}
+
 export async function commitChanges(repo: string, body: Record<string, unknown>): Promise<{ sha: string; subject: string; output: string }> {
   const message = typeof body.message === 'string' ? body.message.replace(/\r\n/g, '\n') : '';
   if (!message.trim()) throw badRequest('提交信息不能为空');
@@ -253,6 +397,13 @@ export async function commitChanges(repo: string, body: Record<string, unknown>)
   if (body.signoff) args.push('--signoff');
   if (body.allowEmpty) args.push('--allow-empty');
   if (body.noVerify) args.push('--no-verify');
+  if (body.sign === true) {
+    const info = await getSigningInfo(repo);
+    if (!info.configured) {
+      throw new HttpError(400, '还没有配置签名密钥', { code: 'SIGNING_NOT_CONFIGURED' });
+    }
+    args.push('-S');
+  }
   args.push('-m', message);
   const r = await runGit(repo, args, { timeoutMs: 60_000 });
   if (r.code !== 0) {

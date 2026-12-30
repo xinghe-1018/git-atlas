@@ -426,7 +426,8 @@ export async function pushRemote(repo: string, input: { remote?: unknown; branch
 // ---------- tags ----------
 
 export async function listTags(repo: string): Promise<{ tags: TagInfo[] }> {
-  const fmt = '%(refname:short)%00%(objectname)%00%(objectname:short)%00%(objecttype)%00%(contents:subject)%00%(taggername)%00%(creatordate:iso-strict)%00%(subject)%1e';
+  // 附注标签的 objectname 是标签对象本身；用 peeled（*）字段指向真正的提交，界面显示与复制才有意义。
+  const fmt = '%(refname:short)%00%(objectname)%00%(objectname:short)%00%(*objectname)%00%(*objectname:short)%00%(objecttype)%00%(contents:subject)%00%(taggername)%00%(creatordate:iso-strict)%00%(subject)%1e';
   const out = await git(repo, ['for-each-ref', `--format=${fmt}`, 'refs/tags']);
   const tags: TagInfo[] = [];
   for (const rec of out.split('\x1e')) {
@@ -434,7 +435,9 @@ export async function listTags(repo: string): Promise<{ tags: TagInfo[] }> {
     if (!clean.trim()) continue;
     const f = clean.split('\0');
     if (f.length < 8) continue;
-    const [name, sha, shortSha, objecttype, contentsSubject, taggername, date, subject] = f;
+    const [name, objectSha, objectShort, peeledSha, peeledShort, objecttype, contentsSubject, taggername, date, subject] = f;
+    const sha = peeledSha || objectSha;
+    const shortSha = peeledShort || objectShort;
     const annotated = objecttype === 'tag';
     tags.push({
       name, sha, shortSha, annotated,
@@ -671,7 +674,7 @@ async function autoRebaseBase(repo: string): Promise<string> {
     if (base && base !== headSha) return base;
   }
   if (upRes.code === 0) {
-    throw badRequest('当前分支没有领先于上游的本地提交，无需交互式 rebase（可在下方手动填写基线）');
+    throw badRequest('当前分支没有领先于上游的本地提交');
   }
   throw badRequest('无法自动推导 rebase 基线（没有上游分支，也没有 main / master），请手动填写基线');
 }

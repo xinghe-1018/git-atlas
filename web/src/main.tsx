@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import './styles.css';
 import './views.css';
+import './workbench.css';
 import './simple.css';
 import './insights.css';
 import './quick-switcher.css';

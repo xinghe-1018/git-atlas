@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, FilePlus, FolderOpen, GitCompareArrows, Loader2 } from 'lucide-react';
 import type { CommitDetail, CommitSummary } from '@shared/types';
 import { api } from '../../api';
 import { DiffView } from '../../components/DiffView';
 import { fileBase, fileDir, fmtDate, relTime, shortSha } from '../../lib/format';
+import type { ViewKey } from '../../view-types';
 import { SmError } from './SmError';
 import { commitFilePlainStatus, plainError, type PlainError } from './shared';
 
@@ -20,7 +21,12 @@ type DiffState =
   | { status: 'ok'; unified: string; binary: boolean };
 
 /** 版本时间线：一行一次保存，点开看文件，再点文件看具体改动。 */
-export function SimpleTimeline({ repo, revision }: { repo: string; revision: number }) {
+export function SimpleTimeline({ repo, revision, onNewFile, onOpenPro }: {
+  repo: string;
+  revision: number;
+  onNewFile: () => void;
+  onOpenPro?: (view: ViewKey) => void;
+}) {
   const [commits, setCommits] = useState<CommitSummary[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -30,6 +36,16 @@ export function SimpleTimeline({ repo, revision }: { repo: string; revision: num
   const [details, setDetails] = useState<Record<string, DetailState>>({});
   const [openFile, setOpenFile] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({});
+  const [actionError, setActionError] = useState<PlainError | null>(null);
+
+  async function openExternal(target: 'explorer' | 'editor') {
+    setActionError(null);
+    try {
+      await api.openExternal(repo, undefined, target);
+    } catch (err) {
+      setActionError(plainError(err, target === 'explorer' ? '没能打开资源管理器。' : '没能打开本机编辑器。'));
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -133,7 +149,13 @@ export function SimpleTimeline({ repo, revision }: { repo: string; revision: num
 
       {loadError && !commits && (
         <div className="sm-inline-error">
-          <SmError error={loadError} onDismiss={() => setLoadError(null)} />
+          <SmError
+            error={loadError}
+            onDismiss={() => setLoadError(null)}
+            repo={repo}
+            onDone={() => setReloadKey((k) => k + 1)}
+            onOpenRemotes={onOpenPro ? () => onOpenPro('remotes') : undefined}
+          />
           <button
             type="button"
             className="sm-textbtn"
@@ -153,7 +175,23 @@ export function SimpleTimeline({ repo, revision }: { repo: string; revision: num
         </div>
       )}
 
-      {commits && commits.length === 0 && <div className="sm-empty">还没有保存过。</div>}
+      {commits && commits.length === 0 && (
+        <div className="sm-empty sm-empty--project">
+          <div className="sm-empty__text">还没有保存过。</div>
+          <div className="sm-empty__actions">
+            <button type="button" className="sm-btn sm-btn--primary sm-btn--sm" onClick={onNewFile}>
+              <FilePlus size={13} aria-hidden="true" /> 新建文件
+            </button>
+            <button type="button" className="sm-btn sm-btn--secondary sm-btn--sm" onClick={() => void openExternal('explorer')}>
+              <FolderOpen size={13} aria-hidden="true" /> 在资源管理器中显示
+            </button>
+            <button type="button" className="sm-btn sm-btn--secondary sm-btn--sm" onClick={() => void openExternal('editor')}>
+              <ExternalLink size={13} aria-hidden="true" /> 用本机编辑器打开
+            </button>
+          </div>
+          {actionError && <SmError error={actionError} onDismiss={() => setActionError(null)} />}
+        </div>
+      )}
 
       {commits && commits.length > 0 && (
         <ol className="sm-timeline">
@@ -215,6 +253,16 @@ export function SimpleTimeline({ repo, revision }: { repo: string; revision: num
                             <span className="sm-detail__stat--add">+{detailState.detail.stats.insertions}</span>
                             <span className="sm-detail__stat--del">−{detailState.detail.stats.deletions}</span>
                             <span>{detailState.detail.stats.filesChanged} 个文件</span>
+                            <button
+                              type="button"
+                              className="sm-textbtn sm-detail__compare"
+                              title={`比较 ${shortSha(c.sha)} 与当前版本`}
+                              onClick={() => window.dispatchEvent(new CustomEvent('gitatlas:compare', {
+                                detail: { repo, base: c.sha, head: 'HEAD', mode: 'commit' },
+                              }))}
+                            >
+                              <GitCompareArrows size={12} aria-hidden="true" /> 与当前版本比较
+                            </button>
                           </div>
                           {detailState.detail.body.trim() && (
                             <p className="sm-detail__body">{detailState.detail.body.trim()}</p>
@@ -305,7 +353,13 @@ export function SimpleTimeline({ repo, revision }: { repo: string; revision: num
       )}
       {loadError && commits && (
         <div className="sm-inline-error">
-          <SmError error={loadError} onDismiss={() => setLoadError(null)} />
+          <SmError
+            error={loadError}
+            onDismiss={() => setLoadError(null)}
+            repo={repo}
+            onDone={() => setReloadKey((k) => k + 1)}
+            onOpenRemotes={onOpenPro ? () => onOpenPro('remotes') : undefined}
+          />
           <button type="button" className="sm-textbtn" onClick={() => void loadMore()}>
             重试
           </button>

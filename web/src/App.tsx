@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   GitBranch, GitCommitHorizontal, GitMerge, Cloud, Tags, Archive, Wrench, ScrollText, RefreshCw,
   Sun, Moon, FolderGit2, ChevronDown, PenLine, AlertTriangle, FlaskConical, FolderOpen, Menu as MenuIcon,
-  Sparkles, Activity,
+  Sparkles, Activity, Undo2, Settings, ArrowDownToLine,
 } from 'lucide-react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from './api';
@@ -12,10 +12,14 @@ import { Collapse, Spinner } from './components/ui';
 import { RepoModal } from './components/RepoModal';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FileEditorModal } from './components/FileEditorModal';
+import { SettingsHost } from './components/SettingsModal';
+import { ShortcutsHost } from './components/ShortcutsModal';
 import { relTime } from './lib/format';
 import { withViewTransition } from './lib/motion';
 import { queryClient } from './lib/query';
 import { formatHash, parseHash, readLocationRoute, type AppRoute } from './lib/route';
+import { getSettings, onSettingsChange, openSettings, type AppSettings } from './lib/settings';
 import type { ViewKey } from './view-types';
 import Welcome from './views/Welcome';
 import { SimpleWelcome } from './views/simple/SimpleWelcome';
@@ -32,6 +36,7 @@ const ConflictsView = lazy(() => import('./views/ConflictsView'));
 const ToolsView = lazy(() => import('./views/ToolsView'));
 const JournalView = lazy(() => import('./views/JournalView'));
 const InsightsView = lazy(() => import('./views/InsightsView').then((m) => ({ default: m.InsightsView })));
+const ComparePanel = lazy(() => import('./components/ComparePanel').then((m) => ({ default: m.ComparePanel })));
 
 const VIEW_META: Record<ViewKey, { title: string }> = {
   working: { title: '工作台' },
@@ -85,6 +90,7 @@ function Shell() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherOpenRef = useRef(false);
   switcherOpenRef.current = switcherOpen;
+  const [switcherFocus, setSwitcherFocus] = useState<'all' | 'files'>('all');
   const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -92,6 +98,11 @@ function Shell() {
   const [mode, setMode] = useState<'simple' | 'pro'>(() => bootRoute?.mode ?? getInitialMode());
   // 刚从 GitHub 导入完成时，打开项目后直接进入「项目数据」页（传一次即清空）。
   const [insightsFor, setInsightsFor] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(() => getSettings());
+  const [fileEditor, setFileEditor] = useState<{ repo: string; path: string | null } | null>(null);
+  const [compare, setCompare] = useState<{ repo: string; base: string; head: string; mode: 'branch' | 'commit' } | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const autoFetchingRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -229,32 +240,89 @@ function Shell() {
     try { localStorage.setItem('gitatlas.mode', mode); } catch { /* ignore */ }
   }, [mode]);
 
+  // 设置弹窗里改外观/模式时派发的事件：同步 App 状态，由上面的 effect 统一写入 localStorage 与 data-*。
+  useEffect(() => {
+    const onTheme = (e: Event) => {
+      const next = (e as CustomEvent<{ theme?: unknown }>).detail?.theme;
+      if (next === 'dark' || next === 'light') setTheme(next);
+    };
+    const onSetMode = (e: Event) => {
+      const next = (e as CustomEvent<{ mode?: unknown }>).detail?.mode;
+      if (next === 'simple' || next === 'pro') setMode(next);
+    };
+    window.addEventListener('gitatlas:theme', onTheme);
+    window.addEventListener('gitatlas:set-mode', onSetMode);
+    return () => {
+      window.removeEventListener('gitatlas:theme', onTheme);
+      window.removeEventListener('gitatlas:set-mode', onSetMode);
+    };
+  }, []);
+
+  // 设置变更（通用 tab 的自动检查、欢迎页状态）实时同步到壳层。
+  useEffect(() => onSettingsChange((next) => setSettings(next)), []);
+
+  // 离开专业模式时关掉仅属于专业模式的浮层；重新进入时不恢复旧弹窗。
+  useEffect(() => {
+    if (mode !== 'pro') { setFileEditor(null); setCompare(null); }
+  }, [mode]);
+
+  // 全局“打开文件 / 版本比较”事件：仅专业模式接管；极简模式由 SimpleApp 自行处理。
+  useEffect(() => {
+    const onOpenFile = (e: Event) => {
+      if (modeRef.current !== 'pro' || !repoRef.current) return;
+      const detail = (e as CustomEvent<{ path?: unknown }>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const path = typeof detail.path === 'string' && detail.path.trim() ? detail.path : null;
+      setFileEditor({ repo: repoRef.current, path });
+    };
+    const onCompare = (e: Event) => {
+      if (modeRef.current !== 'pro' || !repoRef.current) return;
+      const detail = (e as CustomEvent<{ repo?: unknown; base?: unknown; head?: unknown; mode?: unknown }>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (detail.repo !== repoRef.current) return;
+      if (typeof detail.base !== 'string' || !detail.base || typeof detail.head !== 'string' || !detail.head) return;
+      const nextMode: 'branch' | 'commit' = detail.mode === 'commit' ? 'commit' : 'branch';
+      setCompare({ repo: detail.repo, base: detail.base, head: detail.head, mode: nextMode });
+    };
+    window.addEventListener('gitatlas:open-file', onOpenFile);
+    window.addEventListener('gitatlas:compare', onCompare);
+    return () => {
+      window.removeEventListener('gitatlas:open-file', onOpenFile);
+      window.removeEventListener('gitatlas:compare', onCompare);
+    };
+  }, []);
+
   // 全局快捷切换：Ctrl/Cmd+K，或 SimpleApp 顶栏按钮/菜单派发的 window 事件。
   // 已有真实对话框时不叠加（退出动画的 ghost 带 aria-hidden，不算）。
   useEffect(() => {
     const hasOpenDialog = () => Boolean(document.querySelector('.modal-overlay:not([aria-hidden="true"])'));
-    const requestOpen = () => {
+    const requestOpen = (focus: 'all' | 'files' = 'all') => {
       if (hasOpenDialog()) return;
+      setSwitcherFocus(focus);
       setSwitcherOpen(true);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== 'k') return;
+      const key = e.key.toLowerCase();
+      if (key !== 'k' && key !== 'p') return;
       if (e.isComposing || e.keyCode === 229) return;
       if (hasOpenDialog()) {
         // 已打开真实对话框时不叠加；若是切换器自己，重复按快捷键只把焦点放回搜索框。
         e.preventDefault();
         if (switcherOpenRef.current) {
+          if (key === 'p') { setSwitcherFocus('files'); return; }
+          setSwitcherFocus('all');
           const input = document.getElementById('qsw-search');
           if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
         }
         return;
       }
       e.preventDefault();
+      setSwitcherFocus(key === 'p' ? 'files' : 'all');
       setSwitcherOpen(true);
     };
-    const onOpenEvent = () => requestOpen();
+    const onOpenEvent = () => requestOpen('all');
     window.addEventListener('keydown', onKey);
     window.addEventListener('gitatlas:open-switcher', onOpenEvent);
     return () => {
@@ -398,6 +466,48 @@ function Shell() {
     setRevision((v) => v + 1);
   }, []);
 
+  // 自动检查远端更新：有远端且开启 autoFetch 时静默 fetch；页面不可见或已有操作进行中则跳过。
+  useEffect(() => {
+    const r = repo;
+    const remotesCount = info?.remotes.length ?? 0;
+    if (!r || remotesCount === 0 || !settings.autoFetch || info?.operation) return;
+    let cancelled = false;
+    const run = async () => {
+      if (cancelled || autoFetchingRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (repoRef.current !== r) return;
+      autoFetchingRef.current = true;
+      try {
+        await api.fetchRemote(r, undefined, false);
+        if (!cancelled && repoRef.current === r) refresh();
+      } catch { /* 静默失败：自动检查不弹 toast */ }
+      finally { autoFetchingRef.current = false; }
+    };
+    const initial = window.setTimeout(() => { void run(); }, 10_000);
+    const timer = window.setInterval(() => { void run(); }, Math.max(1, settings.fetchMinutes) * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+    };
+  }, [repo, settings.autoFetch, settings.fetchMinutes, info?.operation, info?.remotes.length, refresh]);
+
+  // 撤销最近一次可撤销操作（oplog 逆向执行）。
+  const handleUndo = useCallback(async () => {
+    const r = repoRef.current;
+    if (!r || undoing) return;
+    setUndoing(true);
+    try {
+      await api.undoLast(r);
+      toast.success('已撤销上一步');
+      refresh();
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setUndoing(false);
+    }
+  }, [undoing, toast, refresh]);
+
   const handleActionDone = useCallback((action: { title: string }) => {
     toast.success('已执行：' + action.title);
     refresh();
@@ -516,6 +626,7 @@ function Shell() {
   const repoSwitcher = (
     <QuickSwitcher
       open={switcherOpen}
+      focus={switcherFocus}
       currentRepo={repo}
       mode={mode}
       currentView={mode === 'pro' ? view : view === 'insights' ? 'insights' : 'working'}
@@ -552,6 +663,8 @@ function Shell() {
           <div className="boot-error">{bootError}</div>
           <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}><RefreshCw size={14} /> 重新加载</button>
         </div>
+        <SettingsHost repo={repo} info={info} onRefresh={refresh} />
+        <ShortcutsHost />
         {repoSwitcher}
       </>
     );
@@ -563,6 +676,8 @@ function Shell() {
         <>
           <a className="skip-link" href="#main-content">跳到主要内容</a>
           <SimpleWelcome onOpened={openRepo} onEnterPro={() => enterPro('working')} />
+          <SettingsHost repo={repo} info={info} onRefresh={refresh} />
+          <ShortcutsHost />
           {repoSwitcher}
         </>
       );
@@ -584,6 +699,8 @@ function Shell() {
           insightsOpen={view === 'insights'}
           onInsightsChange={(open) => setView(open ? 'insights' : 'working')}
         />
+        <SettingsHost repo={repo} info={info} onRefresh={refresh} />
+        <ShortcutsHost />
         {repoSwitcher}
       </>
     );
@@ -660,6 +777,27 @@ function Shell() {
           <button type="button" className="mode-return" onClick={enterSimple} title="切换到极简模式">
             <Sparkles size={13} /> 返回极简模式
           </button>
+          <div className="side-foot-row side-foot-actions">
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost side-action"
+              onClick={() => void handleUndo()}
+              disabled={!repo || !status || undoing}
+              title="撤销最近一次可撤销的操作"
+              aria-label="撤销上一步"
+            >
+              <Undo2 size={13} className={undoing ? 'spin' : undefined} aria-hidden="true" /> 撤销上一步
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost side-action"
+              onClick={() => openSettings()}
+              title="设置"
+              aria-label="打开设置"
+            >
+              <Settings size={13} aria-hidden="true" /> 设置
+            </button>
+          </div>
           {info && (
             <div className="user" title={info.user.name + ' <' + info.user.email + '>'}>
               <span className="user__avatar">{(info.user.name || info.user.email || '?').slice(0, 1).toUpperCase()}</span>
@@ -724,6 +862,17 @@ function Shell() {
                     </span>
                   </span>
                 )}
+                {info.behind > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn--sm topbar-download"
+                    onClick={() => navigate('remotes')}
+                    title={'远端有 ' + info.behind + ' 个新提交，去远程仓库下载'}
+                    aria-label={'下载 ' + info.behind + ' 次更新'}
+                  >
+                    <ArrowDownToLine size={13} aria-hidden="true" /> 下载 {info.behind} 次
+                  </button>
+                )}
                 <button type="button" className="icon-btn" title="刷新仓库状态" onClick={() => void manualRefresh()} aria-label="刷新">
                   <RefreshCw key={refreshTick} size={15} className={refreshing ? 'spin-once' : ''} />
                 </button>
@@ -780,6 +929,29 @@ function Shell() {
         <RepoModal mode="open" onClose={() => setModalOpen(false)} onDone={openRepo} />
       )}
     </div>
+    <SettingsHost repo={repo} info={info} onRefresh={refresh} />
+    <ShortcutsHost />
+    {repo && fileEditor && fileEditor.repo === repo && (
+      <FileEditorModal
+        key={fileEditor.path ?? '__new__'}
+        repo={repo}
+        path={fileEditor.path}
+        onClose={() => setFileEditor(null)}
+        onSaved={() => refresh()}
+      />
+    )}
+    {compare && (
+      <Suspense fallback={<div className="center-load"><Spinner /> 加载版本比较…</div>}>
+        <ComparePanel
+          repo={compare.repo}
+          base={compare.base}
+          head={compare.head}
+          mode={compare.mode}
+          onClose={() => setCompare(null)}
+          onDone={() => refresh()}
+        />
+      </Suspense>
+    )}
     {repoSwitcher}
     </>
   );

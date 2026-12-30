@@ -7,7 +7,7 @@ import { runGit } from './exec.ts';
 import { resolveRepoPaths, normKey, normPath, samePath, detectOperation } from './repo-paths.ts';
 import { freshSnapshot, getSnapshot } from './session.ts';
 import { actorState } from './actor.ts';
-import { stagePaths, unstagePaths, discardPaths, stageHunk, commitChanges } from './worktree.ts';
+import { stagePaths, unstagePaths, discardPaths, stageHunk, stageLines, restoreFile, commitChanges } from './worktree.ts';
 import { SaveCommand, UndoSaveCommand, SaveMarkerStore, withRepoLock, redactCredentials } from './save-pipeline.ts';
 import { HttpError, badRequest, conflict, firstLine, notFound } from '../errors.ts';
 import { ACTION_BY_ID, ACTION_DEFS, type ActionDef } from '../../shared/actions.ts';
@@ -130,7 +130,7 @@ function stateMoved(before: RepoStateCapture, after: RepoStateCapture): boolean 
 
 // ---------- WIP 救援快照 ----------
 
-interface WipEntry { path: string; kind: 'file' | 'symlink'; target?: string }
+interface WipEntry { path: string; kind: 'file' | 'symlink' | 'absent'; target?: string }
 interface WipMeta { version: 1; opId: string; repo: string; action: string; time: number; indexTree: string | null; entries: WipEntry[] }
 
 function safeRelPath(raw: unknown): string | null {
@@ -160,7 +160,7 @@ function pruneOldWips(maxAgeMs = 24 * 60 * 60 * 1000): void {
   } catch { /* ignore */ }
 }
 
-async function captureWip(repo: string, action: string, opId: string, relPaths: string[], indexTree: string | null): Promise<string | null> {
+async function captureWip(repo: string, action: string, opId: string, relPaths: string[], indexTree: string | null, includeMissing = false): Promise<string | null> {
   const paths = resolveRepoPaths(repo);
   if (!paths) return null;
   const top = paths.top;
@@ -170,7 +170,11 @@ async function captureWip(repo: string, action: string, opId: string, relPaths: 
     const src = path.resolve(top, rel);
     if (src !== top && !src.startsWith(top + path.sep)) continue;
     let st: fs.Stats;
-    try { st = fs.lstatSync(src); } catch { continue; }
+    try { st = fs.lstatSync(src); } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (includeMissing && (code === 'ENOENT' || code === 'ENOTDIR')) entries.push({ path: rel, kind: 'absent' });
+      continue;
+    }
     if (st.isSymbolicLink()) {
       try {
         const target = fs.readlinkSync(src);
@@ -395,6 +399,8 @@ const HANDLERS: Record<string, Handler> = {
   unstage: (repo, body) => unstagePaths(repo, body.paths),
   discard: (repo, body) => discardPaths(repo, body.paths),
   'stage-hunk': (repo, body) => stageHunk(repo, { path: body.path, hunkIndex: body.hunkIndex, staged: body.staged }),
+  'stage-lines': (repo, body) => stageLines(repo, { path: body.path, hunkIndex: body.hunkIndex, lines: body.lines, staged: body.staged }),
+  'restore-file': (repo, body) => restoreFile(repo, { path: body.path, sha: body.sha, all: body.all }),
   commit: (repo, body) => commitChanges(repo, body),
   clean: (repo, body) => ops.cleanUntracked(repo, body),
   'branch-create': (repo, body) => ops.createBranch(repo, body),
@@ -476,6 +482,7 @@ export async function runAction(repo: string, actionId: string, body: Record<str
     if (actionId === 'clean') cleanPreviewPaths = await expandCleanPaths(repo, body.includeIgnored === true);
     if (actionId === 'discard') rescueId = await captureWip(repo, actionId, opId, stringArray(body.paths), before.indexTree);
     else if (actionId === 'clean') rescueId = await captureWip(repo, actionId, opId, cleanPreviewPaths ?? [], before.indexTree);
+    else if (actionId === 'restore-file') rescueId = await captureWip(repo, actionId, opId, [typeof body.path === 'string' ? body.path : ''], before.indexTree, true);
     else if (RESCUE_STATUS.has(actionId)) {
       const status = await freshSnapshot(repo);
       rescueId = await captureWip(repo, actionId, opId, status.files.map((f) => f.path), before.indexTree);
@@ -545,9 +552,12 @@ function computeInverse(action: string, body: Record<string, unknown>, before: R
     case 'stage':
     case 'unstage':
     case 'stage-hunk':
+    case 'stage-lines':
       return before.indexTree ? { kind: 'restore-index', tree: before.indexTree } : null;
     case 'discard':
     case 'clean':
+      return rescueId ? { kind: 'restore-wip', wipId: rescueId } : null;
+    case 'restore-file':
       return rescueId ? { kind: 'restore-wip', wipId: rescueId } : null;
     case 'commit':
       return before.head && after.head && before.head !== after.head ? { kind: 'reset-soft', sha: before.head } : null;

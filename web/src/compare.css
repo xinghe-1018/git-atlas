@@ -1,0 +1,86 @@
+/* ============================================================
+   ComparePanel — compact version comparison (cmp-* prefix)
+   ============================================================ */
+.cmp { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cmp-controls { display: flex; flex-direction: column; gap: 8px; }
+.cmp-bar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.cmp-ref { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 150px; }
+.cmp-ref__tag { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.2px; }
+.cmp-ref__control { position: relative; min-width: 0; }
+.cmp-refselect { appearance: none; -webkit-appearance: none; width: 100%; height: 32px; padding: 0 28px 0 10px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); font-family: var(--mono); font-size: 11.5px; cursor: pointer; text-overflow: ellipsis; }
+.cmp-refselect:hover { border-color: var(--accent-ring); }
+.cmp-refselect:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.cmp-refselect:disabled { opacity: 0.6; cursor: default; }
+.cmp-refselect option, .cmp-refselect optgroup { background: var(--surface); color: var(--text); font-family: var(--font); }
+.cmp-refselect__chev { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.cmp-swap { flex: none; margin-bottom: 2px; }
+.cmp-modes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cmp-seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+.cmp-seg__btn { border: none; background: transparent; color: var(--muted); font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; line-height: 1.5; }
+.cmp-seg__btn:hover { color: var(--text); }
+.cmp-seg__btn.is-active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.cmp-inline { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+.cmp-warn { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent); background: var(--amber-soft); color: var(--amber); font-size: 11.5px; }
+.cmp-warn__msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px 12px; color: var(--muted); font-size: 12.5px; }
+.cmp-state--error { display: block; padding: 0; }
+.cmp-state--hint { padding: 20px 12px; }
+.cmp-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.cmp-summary__files { color: var(--text-2); }
+.cmp-summary__dot { color: var(--faint); }
+.cmp-commits-btn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid transparent; background: transparent; color: var(--text-2); font-family: var(--mono); font-size: 11.5px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.cmp-commits-btn:hover { background: var(--hover); color: var(--text); }
+.cmp-commits-btn .chev { transition: transform 0.15s; }
+.cmp-commits-btn .chev.is-open { transform: rotate(180deg); }
+.cmp-mb { color: var(--blue); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--blue-soft); }
+.cmp-refs { color: var(--faint); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.cmp-commits { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); max-height: 190px; overflow: auto; }
+.cmp-commits__empty { padding: 12px; text-align: center; color: var(--muted); font-size: 11.5px; }
+.cmp-commit { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--border); font-size: 11.5px; min-width: 0; }
+.cmp-commit:last-child { border-bottom: none; }
+.cmp-commit__subject { flex: 1; min-width: 0; color: var(--text); }
+.cmp-commit__author { flex: none; max-width: 120px; color: var(--muted); }
+.cmp-commit__date { flex: none; color: var(--faint); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
+.cmp-empty { padding: 28px 12px; text-align: center; color: var(--muted); font-size: 12.5px; border: 1px dashed var(--border); border-radius: 10px; }
+.cmp-body { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 10px; align-items: start; min-width: 0; }
+.cmp-files { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); overflow: auto; max-height: min(62vh, 560px); min-width: 0; }
+.cmp-file { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; padding: 6px 8px; border: none; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-2); cursor: pointer; min-width: 0; }
+.cmp-file:last-child { border-bottom: none; }
+.cmp-file:hover { background: var(--hover); }
+.cmp-file.is-active { background: var(--accent-soft); }
+.cmp-file__top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cmp-file__path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text); }
+.cmp-file__bottom { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; }
+.cmp-file__old { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.cmp-file__stat { display: inline-flex; gap: 5px; font-family: var(--mono); font-size: 10px; margin-left: auto; flex: none; }
+.cmp-st { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; padding: 0 5px; height: 16px; border-radius: 4px; font-size: 10px; font-weight: 600; font-family: var(--font); border: 1px solid transparent; white-space: nowrap; }
+.cmp-st--added { color: var(--diff-add-text); background: var(--diff-add-bg); border-color: color-mix(in srgb, var(--diff-add-text) 25%, transparent); }
+.cmp-st--deleted { color: var(--diff-del-text); background: var(--diff-del-bg); border-color: color-mix(in srgb, var(--diff-del-text) 25%, transparent); }
+.cmp-st--modified { color: var(--blue); background: var(--blue-soft); border-color: color-mix(in srgb, var(--blue) 22%, transparent); }
+.cmp-st--renamed, .cmp-st--copied { color: var(--purple); background: var(--purple-soft); border-color: color-mix(in srgb, var(--purple) 22%, transparent); }
+.cmp-st--typechange { color: var(--amber); background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 25%, transparent); }
+.cmp-st--binary { color: var(--purple); background: var(--purple-soft); border-color: color-mix(in srgb, var(--purple) 22%, transparent); }
+.cmp-diff { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--code-bg); }
+.cmp-diff-empty { padding: 18px 10px; }
+.cmp-filehead { display: flex; align-items: center; gap: 7px; padding: 7px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; font-size: 11px; position: sticky; top: 0; z-index: 3; min-width: 0; flex-wrap: wrap; row-gap: 4px; }
+.cmp-filehead__path { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 11px; }
+.cmp-filehead .stat-add, .cmp-filehead .stat-del { font-family: var(--mono); font-size: 10.5px; flex: none; }
+.cmp-diff__body { min-width: 0; }
+.cmp-diff__body .hunk__head { position: static; }
+.cmp-filemsg { padding: 8px 10px; }
+
+@media (max-width: 760px) {
+  .cmp-body { grid-template-columns: minmax(0, 1fr); }
+  .cmp-files { max-height: 30vh; }
+  .cmp-commit { flex-wrap: wrap; row-gap: 2px; }
+  .cmp-commit__subject { flex-basis: 100%; }
+  .cmp-commit__author { max-width: 100%; }
+  .cmp-commits { max-height: 160px; }
+  .cmp-summary { font-size: 11px; }
+  .cmp-refs { display: none; }
+}
+@media (max-width: 480px) {
+  .cmp-ref { flex-basis: 100%; }
+  .cmp-swap { align-self: center; margin-top: -2px; }
+  .cmp-filehead { padding: 6px 8px; }
+}

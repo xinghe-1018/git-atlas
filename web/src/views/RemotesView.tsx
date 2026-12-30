@@ -3,18 +3,35 @@ import {
   Cloud, Plus, RefreshCw, Download, Upload, ArrowUp, ArrowDown, MoreHorizontal, Pencil, Trash2,
   Copy as CopyIcon, Link2, GitBranch, AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Settings2,
 } from 'lucide-react';
-import type { RemoteInfo, PullInput, PushInput } from '@shared/types';
-import { api, errorText, errorDetail } from '../api';
+import type { CommitSummary, PullInput, PushInput, RemoteInfo } from '@shared/types';
+import { api, ApiError, errorText, errorDetail, type LfsInfo } from '../api';
 import type { ViewProps } from '../view-types';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { PromptModal } from '../components/PromptModal';
 import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
+import { ErrorNextSteps } from '../components/ErrorNextSteps';
+import { classifyError } from '../lib/errorGuide';
 import { Collapse, EmptyState, Spinner } from '../components/ui';
-import { copyText } from '../lib/format';
+import { copyText, relTime } from '../lib/format';
+import '../sync.css';
 
-export default function RemotesView({ repo, info, revision, refresh }: ViewProps) {
+type PushPayload = Omit<PushInput, 'repo'>;
+type PullPayload = Omit<PullInput, 'repo'>;
+interface SyncError { error: unknown; retry?: () => void; editRemote?: string }
+interface UploadPreview {
+  input: PushPayload;
+  remote: string;
+  branch: string;
+  first: boolean;
+  commits: CommitSummary[];
+  total: number;
+  hasMore: boolean;
+  targetLabel: string;
+}
+
+export default function RemotesView({ repo, info, revision, refresh, navigate }: ViewProps) {
   const toast = useToast();
   const confirm = useConfirm();
   const [remotes, setRemotes] = useState<RemoteInfo[] | null>(null);
@@ -27,6 +44,10 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
   // 拉取 / 推送弹窗预选的远端；null 表示弹窗关闭。
   const [pullFor, setPullFor] = useState<string | null>(null);
   const [pushFor, setPushFor] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<SyncError | null>(null);
+  const [upload, setUpload] = useState<UploadPreview | null>(null);
+  const [lfs, setLfs] = useState<LfsInfo | null>(null);
+  const [lfsBusy, setLfsBusy] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -41,38 +62,125 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
   };
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [repo, revision]);
 
+  useEffect(() => {
+    let cancelled = false;
+    api.lfs(repo)
+      .then((res) => { if (!cancelled) setLfs(res); })
+      .catch(() => { if (!cancelled) setLfs(null); });
+    return () => { cancelled = true; };
+  }, [repo, revision]);
+
   const upstreamRemote = info.upstream ? info.upstream.split('/')[0] : null;
 
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; conflicted?: boolean; output: string; message?: string }>, okTitle: string, failTitle: string) => {
+  const executePull = async (input: PullPayload) => {
+    const key = 'pull:' + (input.remote || '');
     setBusy(key);
+    setSyncError(null);
     try {
-      const res = await fn();
-      if (res.conflicted) toast.info(okTitle + ' — 出现冲突', '请前往「冲突解决」处理冲突，然后继续或中止操作。');
-      else toast.success(okTitle, res.message || undefined);
+      const res = await api.pull(repo, input);
+      if (res.conflicted) {
+        setSyncError({
+          error: new ApiError(409, res.message || '拉取出现冲突', { detail: res.output }),
+          retry: () => void executePull(input),
+          editRemote: input.remote,
+        });
+      } else {
+        toast.success('已从 ' + (input.remote || '远端') + ' 拉取最新内容', res.message || undefined);
+      }
       refresh();
       void load();
     } catch (e) {
-      toast.error(failTitle, errorDetail(e) || errorText(e));
+      setSyncError({ error: e, retry: () => void executePull(input), editRemote: input.remote });
+      refresh();
     } finally {
       setBusy(null);
     }
   };
 
-  const fetchOne = (r: RemoteInfo) => run('fetch:' + r.name, () => api.fetchRemote(repo, r.name, true), '已获取 ' + r.name, '获取远端失败');
-  const fetchAll = () => run('fetch:*', () => api.fetchRemote(repo, undefined, true), '已获取全部远端', '获取远端失败');
+  const executePush = async (input: PushPayload) => {
+    const key = 'push:' + (input.remote || '');
+    setBusy(key);
+    setSyncError(null);
+    try {
+      const res = await api.push(repo, input);
+      toast.success('已经上传到网上了。', res.message || undefined);
+      setUpload(null);
+      refresh();
+      void load();
+    } catch (e) {
+      setUpload(null);
+      setSyncError({ error: e, retry: () => void beginPush(input), editRemote: input.remote });
+      refresh();
+    } finally {
+      setBusy(null);
+    }
+  };
 
-  const pullDirect = (r: RemoteInfo) => run(
-    'pull:' + r.name,
-    () => api.pull(repo, { remote: r.name, branch: info.upstream ? undefined : (info.branch || undefined), mode: 'merge', autostash: true }),
-    '已从 ' + r.name + ' 拉取最新提交',
-    '拉取失败',
-  );
-  const pushDirect = (r: RemoteInfo) => run(
-    'push:' + r.name,
-    () => api.push(repo, { remote: r.name, branch: info.branch || undefined, setUpstream: !info.upstream, forceWithLease: false, tags: false }),
-    '已推送' + (info.branch ? ' ' + info.branch : '') + ' 到 ' + r.name + (info.upstream ? '' : '（已设置上游）'),
-    '推送失败',
-  );
+  const beginPush = async (raw: PushPayload) => {
+    const branch = (raw.branch || info.branch || '').trim();
+    const remote = raw.remote || upstreamRemote || remotes?.[0]?.name || 'origin';
+    const upstreamBranch = info.upstream && upstreamRemote ? info.upstream.slice(upstreamRemote.length + 1) : '';
+    const first = !info.upstream || remote !== upstreamRemote || branch !== upstreamBranch;
+    const forceOrTags = Boolean(raw.forceWithLease || raw.tags);
+    if (!first && info.ahead === 0 && !forceOrTags) {
+      toast.info('没有需要上传的提交');
+      return;
+    }
+    let commits: CommitSummary[] = [];
+    let hasMore = false;
+    try {
+      if (first) {
+        const res = await api.log(repo, { limit: 10 });
+        commits = res.commits;
+        hasMore = res.hasMore;
+      } else if (info.ahead > 0) {
+        const res = await api.compare(repo, info.upstream!, branch || info.branch || 'HEAD', 'branch');
+        commits = res.commits.slice(0, 50);
+        hasMore = res.commits.length > 50 || res.stats.commits > commits.length;
+      }
+    } catch {
+      commits = [];
+    }
+    const input: PushPayload = { ...raw, remote, branch: branch || undefined };
+    const total = first ? commits.length : info.ahead;
+    setSyncError(null);
+    setUpload({
+      input,
+      remote,
+      branch: branch || '当前分支',
+      first,
+      commits,
+      total,
+      hasMore,
+      targetLabel: remote + '/' + (branch || 'HEAD'),
+    });
+  };
+
+  const run = async (
+    key: string,
+    fn: () => Promise<{ ok: boolean; output: string; message?: string }>,
+    okTitle: string,
+    retry?: () => void,
+  ) => {
+    setBusy(key);
+    setSyncError(null);
+    try {
+      const res = await fn();
+      toast.success(okTitle, res.message || undefined);
+      refresh();
+      void load();
+    } catch (e) {
+      setSyncError({ error: e, retry });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const fetchOne = (r: RemoteInfo) => run('fetch:' + r.name, () => api.fetchRemote(repo, r.name, true), '已获取 ' + r.name, () => void fetchOne(r));
+  const fetchAll = () => run('fetch:*', () => api.fetchRemote(repo, undefined, true), '已获取全部远端', () => void fetchAll());
+
+  const pullDirect = (r: RemoteInfo) => executePull({ remote: r.name, branch: info.upstream ? undefined : (info.branch || undefined), mode: 'merge', autostash: true });
+  const pushDirect = (r: RemoteInfo) => beginPush({ remote: r.name, branch: info.branch || undefined, setUpstream: !info.upstream, forceWithLease: false, tags: false });
   // 只有一个远端且不是游离 HEAD 时直接执行；否则打开弹窗让用户选择远端 / 分支 / 策略。
   const startPull = (r?: RemoteInfo) => {
     if (remotes && remotes.length === 1 && !info.detached) { void pullDirect(remotes[0]); return; }
@@ -86,12 +194,27 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
   const remove = async (r: RemoteInfo) => {
     const ok = await confirm({
       title: '移除远端',
-      message: '将移除远端 ' + r.name + ' 的配置及其远程跟踪分支引用（git remote remove ' + r.name + '）。不会删除服务器上的仓库。',
+      message: '移除远端 ' + r.name + ' 及其远程跟踪分支。不会删除服务器上的仓库。',
       confirmLabel: '移除远端',
       danger: true,
     });
     if (!ok) return;
-    await run('rm:' + r.name, () => api.removeRemote(repo, r.name), '已移除远端 ' + r.name, '移除远端失败');
+    await run('rm:' + r.name, () => api.removeRemote(repo, r.name), '已移除远端 ' + r.name, () => void remove(r));
+  };
+
+  const pullLfs = async () => {
+    if (lfsBusy) return;
+    setLfsBusy(true);
+    try {
+      const res = await api.lfsPull(repo);
+      if (res.skipped) toast.info('没有 LFS 文件');
+      else toast.success('已拉取 LFS 文件', res.message || undefined);
+      refresh();
+    } catch (e) {
+      toast.error(errorText(e), errorDetail(e));
+    } finally {
+      setLfsBusy(false);
+    }
   };
 
   const rename = async (v: string) => {
@@ -110,6 +233,32 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
 
   return (
     <div className="view-stack">
+      {syncError && (
+        <div className="sync-error">
+          <ErrorNextSteps
+            error={syncError.error}
+            repo={repo}
+            onNavigate={navigate}
+            onRetry={syncError.retry}
+            onDone={() => { setSyncError(null); refresh(); void load(); }}
+          />
+          {classifyError(syncError.error).kind === 'auth' && remotes && remotes.length > 0 && (
+            <div className="sync-error__extra">
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => {
+                  const target = remotes.find((r) => r.name === syncError.editRemote) || remotes.find((r) => r.name === upstreamRemote) || remotes[0];
+                  if (target) setEditTarget({ remote: target, push: true });
+                }}
+              >
+                <Pencil size={13} /> 编辑远端地址
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="card">
         <div className="card__head">
           <div className="card__title"><GitBranch size={15} /> 当前分支同步状态</div>
@@ -150,12 +299,32 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
                 <AlertTriangle size={14} />
                 <span>
                   {info.ahead > 0 && info.behind > 0
-                    ? '当前分支与上游已分叉：建议先拉取（可选择 merge 或 rebase），再推送；强制推送前请确认不会覆盖他人提交。'
-                    : info.behind > 0 ? '上游有新的提交，建议先拉取再继续工作。' : '本地有尚未推送的提交，可以点击「推送…」发布到远端。'}
+                    ? '本地和上游已分叉'
+                    : info.behind > 0 ? '上游有新提交' : '本地有未推送的提交'}
                 </span>
               </div>
             )}
           </Collapse>
+          {lfs?.tracked && (
+            <div className="lfs-row">
+              <div className="lfs-row__main">
+                <span className="lfs-row__title">Git LFS</span>
+                <span className="muted small">
+                  已跟踪 LFS 文件 {lfs.pointers.length} 个 · 属性规则 {lfs.attributes.length} 条
+                </span>
+                {!lfs.installed && <span className="badge badge--amber">未安装 git lfs</span>}
+              </div>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={!lfs.installed || lfsBusy}
+                title={!lfs.installed ? '需要先安装 git lfs' : '下载当前检出版本的 LFS 文件'}
+                onClick={() => void pullLfs()}
+              >
+                {lfsBusy ? <Spinner size={13} /> : <Download size={13} />} 拉取 LFS 文件
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -302,7 +471,7 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
           onClose={() => setPullFor(null)}
           onPull={async (input) => {
             setPullFor(null);
-            await run('pull', () => api.pull(repo, input), '拉取完成', '拉取失败');
+            await executePull(input);
           }}
         />
       )}
@@ -317,11 +486,83 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
           onClose={() => setPushFor(null)}
           onPush={async (input) => {
             setPushFor(null);
-            await run('push', () => api.push(repo, input), '推送完成', '推送失败');
+            await beginPush(input);
           }}
         />
       )}
+
+      {upload && (
+        <UploadPreviewModal
+          preview={upload}
+          busy={busy !== null}
+          onClose={() => { if (busy === null) setUpload(null); }}
+          onConfirm={() => void executePush(upload.input)}
+        />
+      )}
     </div>
+  );
+}
+
+function UploadPreviewModal(props: {
+  preview: UploadPreview;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { preview, busy, onClose, onConfirm } = props;
+  const shown = preview.commits.slice(0, 12);
+  const remain = preview.total - shown.length;
+  return (
+    <Modal
+      title="上传到网上"
+      icon={<Upload size={15} />}
+      onClose={() => { if (!busy) onClose(); }}
+      footer={(
+        <div className="sync-actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
+          <button type="button" className="btn btn--primary" onClick={onConfirm} disabled={busy}>
+            {busy ? <Spinner size={13} /> : <Upload size={13} />} 上传
+          </button>
+        </div>
+      )}
+    >
+      <div className="form-col">
+        <div className="upload-summary">
+          {preview.first
+            ? <>首次上传分支 <strong className="mono">{preview.branch}</strong> 到 <strong className="mono">{preview.targetLabel}</strong>，将上传 {preview.total}{preview.hasMore ? '+' : ''} 个提交。</>
+            : <>将上传 <strong>{preview.total}</strong> 个提交到 <strong className="mono">{preview.targetLabel}</strong>。</>}
+          {preview.first && <span className="badge badge--amber upload-first">首次上传</span>}
+        </div>
+        {(preview.input.forceWithLease || preview.input.tags) && (
+          <div className="warn-box">
+            <AlertTriangle size={14} />
+            <span>
+              {[
+                preview.input.forceWithLease ? '强制推送（--force-with-lease）' : '',
+                preview.input.tags ? '同时推送全部标签（--tags）' : '',
+              ].filter(Boolean).join(' · ')}
+            </span>
+          </div>
+        )}
+        {shown.length > 0 ? (
+          <>
+            <ul className="upload-list" aria-label="将上传的提交">
+              {shown.map((c) => (
+                <li key={c.sha} className="upload-item">
+                  <span className="mono upload-item__sha">{c.shortSha}</span>
+                  <span className="upload-item__subject" title={c.subject}>{c.subject || '（无提交说明）'}</span>
+                  <span className="muted upload-item__meta">{c.author?.name || '未知作者'} · {relTime(c.date)}</span>
+                </li>
+              ))}
+            </ul>
+            {remain > 0 && <div className="upload-more">还有 {remain} 个</div>}
+            {remain <= 0 && preview.first && preview.hasMore && <div className="upload-more">还有更多较早的提交</div>}
+          </>
+        ) : (
+          <div className="muted small">没有需要列出的新提交{preview.first ? '（首次上传会创建远端分支）' : ''}。</div>
+        )}
+      </div>
+    </Modal>
   );
 }
 

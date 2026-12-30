@@ -63,7 +63,7 @@ export default function JournalView({ repo, revision }: ViewProps) {
   const clear = async () => {
     const ok = await confirm({
       title: '清空操作日志',
-      message: '将删除 GitAtlas 记录的全部 Git 命令历史（包括所有仓库的只读与写操作记录）。这不会影响仓库本身或 Git 的 reflog。',
+      message: '清空 GitAtlas 的全部操作日志（不影响仓库本身）。',
       confirmLabel: '清空日志',
       danger: true,
     });

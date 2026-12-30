@@ -1,0 +1,89 @@
+/* GitAtlas · 专业工作台补充控件（WorkingView 工具栏 / 空态 / 预览 / 弹窗） */
+.wb-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-toolbar .btn { flex: none; }
+.wb-btn-danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); background: transparent; }
+.wb-btn-danger:hover:not(:disabled) { background: var(--red-soft); border-color: color-mix(in srgb, var(--red) 45%, transparent); color: var(--red); }
+.wb-btn-danger:disabled { color: var(--red); opacity: 0.45; }
+
+.wb-files-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 2px; }
+.wb-files-head__label { font-size: 10.5px; font-weight: 650; color: var(--muted); letter-spacing: 0.6px; }
+
+/* 空仓库 / 干净工作区：内容区与侧栏共用 */
+.wb-empty { padding: 8px 0; }
+.wb-empty .empty__actions { flex-direction: column; align-items: center; gap: 12px; }
+.wb-empty__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+
+/* 未跟踪文件只读预览 */
+.wb-preview { display: flex; flex-direction: column; min-height: 100%; }
+.wb-preview__bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 7px 16px; border-bottom: 1px solid var(--border);
+  background: var(--surface); color: var(--muted); font-size: 11.5px;
+  position: sticky; top: 0; z-index: 2;
+}
+.wb-preview__code {
+  margin: 0; padding: 12px 16px 26px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.6;
+  white-space: pre; tab-size: 4; color: var(--text); outline: none;
+}
+.wb-preview__code:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
+.wb-preview__error {
+  display: flex; align-items: flex-start; gap: 10px; margin: 14px 16px;
+  padding: 10px 12px; border-radius: 9px;
+  color: var(--red); background: var(--red-soft);
+  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
+  font-size: 12.5px; line-height: 1.5;
+}
+.wb-preview__error svg { flex: none; margin-top: 2px; }
+.wb-preview__error-detail { margin-top: 4px; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+
+/* 差异头部操作组 */
+.wb-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; flex-wrap: wrap; }
+.wb-head-actions .btn { height: 27px; }
+@media (max-width: 1180px) {
+  .wt-main__head { flex-wrap: wrap; }
+  .wb-head-actions { flex-wrap: wrap; justify-content: flex-start; }
+}
+
+/* 丢弃全部确认列表 */
+.wb-confirm-list { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.5; }
+.wb-confirm-files {
+  list-style: none; margin: 0; padding: 6px 9px;
+  display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--bg);
+  max-height: 148px; overflow: auto; font-size: 11.5px; color: var(--text-2);
+}
+.wb-confirm-files li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 提交身份提示 */
+.wb-identity-hint {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
+  background: var(--amber-soft); color: var(--amber);
+  font-size: 11.5px; line-height: 1.4;
+}
+.wb-identity-hint > svg { flex: none; }
+.wb-identity-hint > span { flex: 1; min-width: 96px; }
+.wb-identity-hint .btn { flex: none; height: 26px; padding: 3px 8px; font-size: 11.5px; }
+
+/* 提交错误（ErrorNextSteps 容器） */
+.wb-commit-error { min-width: 0; }
+.wb-commit-error .errnext { margin: 0; }
+
+/* 暂存箱弹窗 */
+.wb-stash-form { display: flex; flex-direction: column; gap: 12px; }
+.wb-stash-form .field { gap: 6px; }
+.wb-modal-error {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 10px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
+  background: var(--red-soft); color: var(--red);
+  font-size: 12px; line-height: 1.45;
+}
+.wb-modal-error > svg { flex: none; margin-top: 2px; }
+.wb-modal-error pre { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
+
+/* 亮色主题下保证对比度（变量已随主题切换，仅补危险按钮底色） */
+html[data-theme='light'] .wb-btn-danger { background: transparent; }
+html[data-theme='light'] .wb-btn-danger:hover:not(:disabled) { background: var(--red-soft); }

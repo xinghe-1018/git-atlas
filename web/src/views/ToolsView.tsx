@@ -249,7 +249,7 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
     const payload: RebaseStep[] = steps.map((s) => (s.action === 'reword' ? { action: 'reword', sha: s.sha, message: effectiveMessage(s).trim() } : { action: s.action, sha: s.sha }));
     const ok = await confirm({
       title: '执行交互式变基',
-      message: '将按当前计划重写 ' + base + ' 之后的 ' + steps.length + ' 个提交（pick ' + steps.filter((s) => s.action === 'pick').length + ' / reword ' + steps.filter((s) => s.action === 'reword').length + ' / squash ' + steps.filter((s) => s.action === 'squash').length + ' / fixup ' + steps.filter((s) => s.action === 'fixup').length + ' / drop ' + steps.filter((s) => s.action === 'drop').length + '）。重写历史会改变提交 SHA；如果这些提交已经推送过，之后推送需要 --force-with-lease。遇到冲突时可以到「冲突解决」继续或中止。',
+      message: '将按当前计划重写 ' + base + ' 之后的 ' + steps.length + ' 个提交。重写历史会改变提交 SHA。',
       confirmLabel: '执行变基',
       danger: true,
     });
@@ -441,7 +441,7 @@ function WorktreesPanel({ repo, revision, refresh }: ViewProps) {
   const remove = async (w: WorktreeInfo, force: boolean) => {
     const ok = await confirm({
       title: (force ? '强制移除' : '移除') + '工作树',
-      message: '将从仓库的工作树清单中移除「' + w.path + '」' + (force ? '，--force 会连同其中未提交的修改一起丢弃（无法恢复）。' : '。如果该目录中还有未提交的修改或未跟踪文件，Git 会拒绝移除；此时可先清理，或使用「强制移除」。目录本身的内容会保留，但不再是一个可用工作树。') + (w.branch ? ' 分支 ' + w.branch + ' 本身不会被删除。' : ''),
+      message: '移除工作树「' + w.path + '」' + (force ? '，未提交的修改会被丢弃。' : '。目录本身会保留。'),
       confirmLabel: force ? '强制移除' : '移除',
       danger: true,
     });
@@ -462,7 +462,7 @@ function WorktreesPanel({ repo, revision, refresh }: ViewProps) {
   const prune = async () => {
     const ok = await confirm({
       title: '清理失效的工作树记录',
-      message: '执行 git worktree prune：删除那些目录已经不存在的工作树的元数据记录。不会删除任何现存目录。',
+      message: '清理已不存在目录的工作树记录。',
       confirmLabel: '执行清理',
     });
     if (!ok) return;
@@ -603,7 +603,7 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
   const update = async (init: boolean, recursive: boolean, path?: string) => {
     const ok = await confirm({
       title: '更新子模块',
-      message: '将执行 git submodule update' + (init ? ' --init' : '') + (recursive ? ' --recursive' : '') + (path ? ' -- ' + path : '') + '：检出子模块到父仓库记录的提交。如果子模块尚未初始化，Git 会按 .gitmodules 中的 URL 克隆（需要网络或可访问的本地路径）。',
+      message: '检出子模块到父仓库记录的提交。尚未初始化的子模块会先克隆。',
       confirmLabel: '执行更新',
     });
     if (!ok) return;
@@ -623,7 +623,7 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
   const sync = async () => {
     const ok = await confirm({
       title: '同步子模块 URL',
-      message: '将执行 git submodule sync --recursive：把 .gitmodules 中的远程 URL 同步到子模块的本地配置（不会拉取或切换提交）。',
+      message: '把 .gitmodules 中的 URL 同步到子模块的本地配置。',
       confirmLabel: '执行同步',
     });
     if (!ok) return;
@@ -645,7 +645,7 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
     if (!u || !p) { toast.error('请填写子模块仓库 URL 和路径', '例如 URL：https://… 或本地裸仓库路径；路径：libs/foo。'); return; }
     const ok = await confirm({
       title: '添加子模块',
-      message: '将执行 git submodule add ' + u + ' ' + p + '：克隆子模块并把它的检出提交记录到父仓库，同时修改 .gitmodules 与索引。添加完成后需要提交这些变更。访问远程仓库可能需要凭据或网络。',
+      message: '添加子模块 ' + u + ' 到 ' + p + '，并修改 .gitmodules 与索引。',
       confirmLabel: '添加子模块',
     });
     if (!ok) return;
@@ -792,7 +792,7 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
     }
     const ok = await confirm({
       title: '开始二分调试',
-      message: '将执行 git bisect start' + (b ? ' ' + b : '') + goods.map((g) => ' ' + g).join('') + '：Git 会检出中间位置的提交供你测试，期间工作区与 HEAD 会被切换。请确保当前工作区干净（有改动请先提交或储藏）；结束后点击「重置二分」回到原来的分支。',
+      message: '开始二分调试，Git 会检出中间提交供测试。结束后请重置二分。',
       confirmLabel: '开始二分',
     });
     if (!ok) return;
@@ -827,7 +827,7 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
   const reset = async () => {
     const ok = await confirm({
       title: '重置二分调试',
-      message: '将执行 git bisect reset：结束二分调试并切回开始二分之前所在的分支/提交。如果当前工作区因测试产生了改动，重置可能会被拒绝或覆盖，请先处理。',
+      message: '结束二分调试并切回开始前的分支。',
       confirmLabel: '重置二分',
     });
     if (!ok) return;
@@ -1127,7 +1127,7 @@ function ReflogPanel({ repo, revision, refresh }: ViewProps) {
   const hardReset = async (e: ReflogEntry) => {
     const ok = await confirm({
       title: '硬重置到 ' + e.shortSha,
-      message: '将执行 git reset --hard ' + e.shortSha + '（对应 ' + e.selector + '：' + e.action + ' ' + e.message + '）。当前分支的 HEAD 会移动到该提交，工作区与暂存区中未提交的更改会被丢弃；该提交之后的提交历史不再位于当前分支上（仍可通过 reflog 找回）。',
+      message: '将重置当前分支到 ' + e.shortSha + '（' + e.message + '）。未提交的更改会被丢弃。',
       confirmLabel: '硬重置到此提交',
       danger: true,
     });

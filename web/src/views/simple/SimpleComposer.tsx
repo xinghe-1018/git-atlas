@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, CloudUpload, Loader2, Undo2 } from 'lucide-react';
+import { AlertTriangle, Check, CloudUpload, Loader2, Undo2 } from 'lucide-react';
 import type { SavePushResult } from '@shared/types';
 import { api } from '../../api';
 import { useConfirm } from '../../components/Confirm';
 import { fileBase, fileDir, relTime } from '../../lib/format';
+import { openSettings } from '../../lib/settings';
 import { SmError } from './SmError';
 import { autoCommitMessage, filePlainStatus, plainError, type PlainError, type SimpleViewProps } from './shared';
 
@@ -89,6 +90,7 @@ export function SimpleComposer({ repo, info, status, refresh, openPro, draft, on
             try { await api.fetchRemote(repo, remote, false); } catch { /* 保留原始上传错误 */ }
           }
           onNotice?.(res.created ? `已保存到电脑，但还没上传：${detail.title}` : `没能上传：${detail.title}`, 'warn');
+          setError(detail);
         }
       } else if (!res.created) {
         onNotice?.('没有要保存的修改。');
@@ -174,18 +176,36 @@ export function SimpleComposer({ repo, info, status, refresh, openPro, draft, on
             </>
           )}
         </div>
-        {error && <SmError error={error} onDismiss={() => setError(null)} />}
+        {error && (
+          <SmError
+            error={error}
+            onDismiss={() => setError(null)}
+            repo={repo}
+            onDone={refresh}
+            onOpenRemotes={() => openPro('remotes')}
+          />
+        )}
       </div>
     );
   }
 
   const canPush = info.remotes.length > 0 && (info.behind || 0) === 0 && !info.operation;
+  const identityMissing = !info.user.name || !info.user.email;
   const files = status.files;
   const visible = showAll ? files : files.slice(0, 6);
   const rest = files.length - visible.length;
 
   return (
     <section className="sm-now" aria-label="保存修改">
+      {identityMissing && (
+        <div className="sm-identity-hint" role="status">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>还没有设置姓名和邮箱</span>
+          <button type="button" className="sm-btn sm-btn--primary sm-btn--sm" onClick={() => openSettings('identity')}>
+            设置姓名邮箱
+          </button>
+        </div>
+      )}
       <div className="sm-now__head">
         <span className="sm-now__title">
           <span className="sm-dot" /> {files.length} 个文件有修改
@@ -250,7 +270,15 @@ export function SimpleComposer({ repo, info, status, refresh, openPro, draft, on
         )}
       </div>
 
-      {error && <SmError error={error} onDismiss={() => setError(null)} />}
+      {error && (
+        <SmError
+          error={error}
+          onDismiss={() => setError(null)}
+          repo={repo}
+          onDone={refresh}
+          onOpenRemotes={() => openPro('remotes')}
+        />
+      )}
     </section>
   );
 }

@@ -1,0 +1,221 @@
+/* Branches / Remotes / Stash / Tags shared compact UI (sync.css) */
+
+/* ---------- branch compare pills ---------- */
+.cmp-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex: none;
+}
+.cmp-pill--ahead {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.cmp-pill--behind {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 24%, transparent);
+}
+.cmp-pill--same {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.cmp-pill--loading {
+  width: 26px;
+  padding: 0 6px;
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.cmp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: cmpPulse 1.1s ease-in-out infinite;
+}
+@keyframes cmpPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmp-dot { animation: none; opacity: 0.8; }
+}
+
+/* ---------- branch rows ---------- */
+.branch-row { row-gap: 8px; }
+.branch-row .list-row__actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 4px;
+}
+.branch-row .list-row__actions .btn { min-height: 28px; }
+.branch-row .list-row__title { row-gap: 4px; }
+.branch-row .list-row__sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.branch-row .list-row__sub .ellipsis { min-width: 0; flex: 0 1 auto; }
+
+/* ---------- action button groups (modal footers / warnings) ---------- */
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.sync-actions .btn { min-height: 32px; }
+
+.sync-op-warn {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sync-op-warn > span { flex: 1 1 180px; min-width: 0; }
+.sync-op-warn .btn { min-height: 28px; }
+
+/* ---------- error cards ---------- */
+.sync-error { margin-bottom: 12px; }
+.sync-error--page { margin-bottom: 12px; }
+.sync-error__extra { display: flex; justify-content: flex-end; margin-top: 6px; }
+.sync-error__extra .btn { min-height: 30px; }
+
+/* ---------- Git LFS row ---------- */
+.lfs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.lfs-row__main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.lfs-row__title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
+}
+.lfs-row .btn { min-height: 30px; }
+.lfs-row .small { font-size: 11.5px; }
+
+/* ---------- push upload preview ---------- */
+.upload-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.upload-summary strong { color: var(--accent-text); font-weight: 700; }
+.upload-first { margin-left: 2px; }
+
+.upload-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  max-height: min(46vh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.upload-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 0;
+}
+.upload-item:last-child { border-bottom: none; }
+.upload-item__sha {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.upload-item__subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+.upload-item__meta {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.upload-more {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ---------- narrow screens: keep controls readable and tappable ---------- */
+@media (max-width: 520px) {
+  .branch-row .list-row__actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .branch-row .list-row__actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 36px;
+  }
+  .branch-row .list-row__actions .icon-btn { min-width: 36px; min-height: 36px; }
+  .sync-actions {
+    justify-content: stretch;
+  }
+  .sync-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 36px;
+  }
+  .lfs-row { align-items: stretch; }
+  .lfs-row .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+    min-height: 36px;
+  }
+  .upload-item { padding: 8px; }
+  .upload-summary { font-size: 12.5px; }
+  .sync-op-warn > span { flex-basis: 140px; }
+}
