@@ -47,7 +47,7 @@ pnpm start
 pnpm dev
 ```
 
-可用环境变量：`PORT`（默认 `3210`）、`HOST`（默认 `127.0.0.1`，只监听本机回环）、`GIT_ATLAS_HOME`（状态目录，默认 `~/.git-atlas`，保存仓库目录索引与 GitHub 登录凭据）。联调 / 测试 GitHub 导入时可用 `GIT_ATLAS_GITHUB_API` 与 `GIT_ATLAS_GITHUB_CLONE_BASE` 指向本地模拟 API 与仓库目录。
+可用环境变量：`PORT`（默认 `3210`）、`HOST`（默认 `127.0.0.1`，只监听本机回环）、`GIT_ATLAS_HOME`（状态目录，默认 `~/.git-atlas`，保存仓库目录索引与 GitHub 登录凭据）。联调 / 测试 GitHub 导入时可用 `GIT_ATLAS_GITHUB_API` 与 `GIT_ATLAS_GITHUB_CLONE_BASE` 指向本地模拟 API 与仓库目录；`GIT_ATLAS_NPM_API` 可覆盖 npm 下载量接口基地址。
 
 首次打开默认进入**极简模式**（模式记在 `localStorage` 的 `gitatlas.mode`，未设置时即极简）：欢迎页列出最近打开与本机扫描到的项目，可以直接打开，也可以当场新建项目或从网上下载。仓库路径保存在浏览器 `localStorage`，下次打开自动恢复。任何页面按 `Ctrl+K`（macOS 为 `Cmd+K`）可快速搜索并切换本机项目。
 
@@ -209,7 +209,7 @@ node scripts/acceptance/run.mjs    # 67 项：启动与目录、扫描发现、p
 准备阶段已完成可重复的性能基准与改造前基线，详见 [体验升级大纲](docs/EXPERIENCE-UPGRADE.md) 与 [基准与改造前基线](docs/bench/BASELINE.md)：
 
 ```bash
-pnpm bench:fixtures   # 首次生成夹具（E:/git-atlas-data/cache/git-atlas-bench；--force 重置）
+pnpm bench:fixtures   # 首次生成夹具（仓库下 .out/bench，可用 GITATLAS_BENCH_DIR 覆盖；--force 重置）
 pnpm bench:api        # API 延迟 / 载荷 / git 进程数 → docs/bench/api-baseline.json
 pnpm bench:ui         # 无头 Edge：启动、10k diff、5k blame、刷新 → docs/bench/ui-baseline.json
 pnpm bench            # 依次运行 API 与 UI 基准
@@ -229,19 +229,22 @@ pnpm bench            # 依次运行 API 与 UI 基准
 
 ## 已知边界（未覆盖的 Git 能力）
 
-- 只做到 **hunk 级**暂存，不提供行级 / 交互式 `git add -p`。
-- 提交签名只支持 `--signoff`，不提供 GPG / SSH 签名开关（`-S`）。
-- 不支持 Git LFS、sparse-checkout、submodule deinit、`git notes`、hooks 编辑器、`.git/config` 全量编辑、rebase --autosquash / --update-refs、三方合并工具之外的冲突编辑器。
-- 引用日志只读取 `HEAD` reflog，不按任意分支 / 标签查询 reflog。
-- 不提供托管平台（GitHub / GitLab / Gitee）的 PR / Issue / 评审流程，只做本地 Git 操作。
-- 子模块的添加 / 更新依赖网络与远端可达；所有远程操作使用系统 Git 的鉴权方式，失败信息会原样呈现在操作日志中。
-- 未跟踪文件在右侧只有占位提示，不提供全文预览（可先暂存后查看已暂存 diff）。
-- 大型仓库（十万级提交）的提交图使用全量 `git log` 渲染，尚未做虚拟滚动与分页；专业历史列表为分页加载、未虚拟化。
-- 持久 cat-file 进程池默认关闭（`GIT_ATLAS_CATFILE=1` 启用），目前供接口/测试使用，尚未成为业务读取的默认路径；两阶段增量快照与跨标签页 SSE 尚未实现。
-- 命令面板不提供带必填参数动作的填参表单（显示禁用原因，需到对应视图操作）。
+- 暂存支持逐 hunk 与行级选择，但不提供完整 patch 文本编辑器；冲突解决提供三选一、保留双方与手动编辑，不内置独立三方合并工具。
+- 提交签名通过本机 `git config` 与 `-S` 使用已有 OpenPGP / SSH / X.509 密钥，不负责生成或管理密钥；附注标签签名跟随 `tag.gpgsign` 配置。
+- Git LFS 只提供状态查看与拉取（需本机安装 `git lfs`），不提供 track / 迁移 / 推送管理；不支持 sparse-checkout、submodule deinit、`git notes`、hooks 编辑器、`.git/config` 全量编辑、`rebase --autosquash` / `--update-refs`。
+- 引用日志只读取 `HEAD` reflog，不按任意分支 / 标签查询。
+- 不提供 GitHub / GitLab / Gitee 的 PR / Issue / 评审流程；GitHub 集成限于导入仓库与项目数据。
+- 子模块添加 / 更新以及远端 fetch / pull / push 依赖网络与系统 Git 的鉴权，失败信息会原样展示在操作日志中。
+- 大型仓库的提交图按页读取但未做虚拟滚动；极简时间线每次加载 20 条，专业历史分页加载；blame 行使用虚拟列表；超长提交 diff 自动分页并折叠未改动行。
+- 持久 cat-file 进程池默认关闭（`GIT_ATLAS_CATFILE=1` 启用），目前供接口 / 测试使用；两阶段增量快照与跨标签页 SSE 尚未成为业务默认路径。
+- 所有操作都调用系统 `git` 命令，不直接读写 `.git` 对象库。
 
 ## 文档
 
 - `docs/API.md`：后端 HTTP 接口说明；实际字段与路由以 `shared/types.ts`、`server/routes/*.ts` 为准（如 reflog 实际端点为 `GET /api/reflog`）。
 - `docs/EXPERIENCE-UPGRADE.md`：按 8 条体验原则与第一性原理制定的 P0 / P1 / P2 升级大纲、验收线与风险对策。
 - `docs/bench/BASELINE.md`：基准夹具、方法、改造前数据、与上一轮审查的差异说明及改造目标；原始数据在 `docs/bench/*-baseline.json`。
+
+## 许可
+
+[MIT](LICENSE) © 2026 xinghe-1018

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 生成可重复的基准仓库（默认落在 E:/git-atlas-data/cache/git-atlas-bench，可用 GITATLAS_BENCH_DIR 覆盖）。
+// 生成可重复的基准仓库（默认落在仓库下 .out/bench，可用 GITATLAS_BENCH_DIR 覆盖）。
 // bench-big: 1250 个提交、80 个包文件、5000 行 app.ts；HEAD 提交重写 app.ts（约 10000 行 diff）和 80 个文件。
 // bench-ui : 2 个提交，HEAD 重写 app.ts，用于测量 10000 行 diff 与 5000 行 blame 的渲染成本。
 import { spawnSync } from 'node:child_process';
@@ -9,8 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEFAULT_BENCH_DIR =
-  process.env.GITATLAS_BENCH_DIR ||
-  (process.platform === 'win32' ? 'E:/git-atlas-data/cache/git-atlas-bench' : path.join(REPO_ROOT, '.out', 'bench'));
+  process.env.GITATLAS_BENCH_DIR || path.join(REPO_ROOT, '.out', 'bench');
 
 const BIG_COMMITS = 1250;
 const UI_COMMITS = 2;
