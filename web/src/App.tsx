@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GitBranch, GitCommitHorizontal, GitMerge, Cloud, Tags, Archive, Wrench, ScrollText, RefreshCw,
   Sun, Moon, FolderGit2, ChevronDown, PenLine, AlertTriangle, FlaskConical, FolderOpen, Menu as MenuIcon,
+  Sparkles,
 } from 'lucide-react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from './api';
@@ -22,6 +23,8 @@ import ConflictsView from './views/ConflictsView';
 import ToolsView from './views/ToolsView';
 import JournalView from './views/JournalView';
 import Welcome from './views/Welcome';
+import { SimpleWelcome } from './views/simple/SimpleWelcome';
+import { SimpleApp } from './views/simple/SimpleApp';
 
 const VIEW_META: Record<ViewKey, { title: string }> = {
   working: { title: '工作台' },
@@ -45,6 +48,14 @@ function getInitialTheme(): 'dark' | 'light' {
   return 'dark';
 }
 
+function getInitialMode(): 'simple' | 'pro' {
+  try {
+    if (localStorage.getItem('gitatlas.mode') === 'pro') return 'pro';
+  } catch { /* ignore */ }
+  // 默认进入简单模式；专业模式是可选入口，并记住上次选择。
+  return 'simple';
+}
+
 function Shell() {
   const toast = useToast();
   const [booting, setBooting] = useState(true);
@@ -59,6 +70,9 @@ function Shell() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mode, setMode] = useState<'simple' | 'pro'>(getInitialMode);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const repoRef = useRef<string | null>(null);
   repoRef.current = repo;
@@ -74,6 +88,11 @@ function Shell() {
     document.documentElement.setAttribute('data-theme', theme);
     try { localStorage.setItem('gitatlas.theme', theme); } catch { /* ignore */ }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-mode', mode);
+    try { localStorage.setItem('gitatlas.mode', mode); } catch { /* ignore */ }
+  }, [mode]);
 
   // Boot: health check + restore last repo.
   useEffect(() => {
@@ -100,7 +119,7 @@ function Shell() {
             setRepo(res.repo.path);
             setInfo(res.status?.repo ?? res.repo);
             setStatus(res.status ?? null);
-            if (conflicted) setView('conflicts');
+            if (conflicted && modeRef.current === 'pro') setView('conflicts');
           }
         } catch {
           try { localStorage.removeItem('gitatlas.repo'); } catch { /* ignore */ }
@@ -134,7 +153,7 @@ function Shell() {
       setInfo(snap.repo);
       setStatus(snap);
     }
-    if (!prevConf && hasConf) {
+    if (!prevConf && hasConf && modeRef.current === 'pro') {
       withViewTransition('view', () => {
         contentRef.current?.scrollTo(0, 0);
         setView((v) => (v === 'conflicts' ? v : 'conflicts'));
@@ -161,7 +180,9 @@ function Shell() {
   useEffect(() => {
     if (!repo) { setInfo(null); setStatus(null); return; }
     if (skipSnapEffectRef.current) { skipSnapEffectRef.current = false; return; }
-    void loadSnapshot(repo, false, false, true);
+    // refresh() 来自视图的显式刷新（含 fetch/pull 之后的同步状态更新），必须绕过快照 TTL；
+    // 否则刚 fetch 到的 ahead/behind 会被旧缓存盖住，界面继续显示过时状态。
+    void loadSnapshot(repo, true, false, true);
   }, [repo, revision, loadSnapshot]);
 
   // 轮询 / 聚焦时拉快照：指纹变化才 bump revision 让视图重载，未变化时不触发渲染。
@@ -212,8 +233,19 @@ function Shell() {
       setRevision((v) => v + 1);
       setModalOpen(false);
       // 带着未解决冲突的仓库直接落到冲突解决页，其余落到提交历史。
-      setView(prevConflictRef.current ? 'conflicts' : 'history');
+      if (modeRef.current === 'pro') setView(prevConflictRef.current ? 'conflicts' : 'history');
     });
+  }, []);
+
+  const enterPro = useCallback((target?: ViewKey) => {
+    setDrawerOpen(false);
+    setMode('pro');
+    if (target) setView(target);
+  }, []);
+
+  const enterSimple = useCallback(() => {
+    setDrawerOpen(false);
+    setMode('simple');
   }, []);
 
   const navigate = useCallback((v: ViewKey) => {
@@ -291,6 +323,24 @@ function Shell() {
     );
   }
 
+  if (mode === 'simple') {
+    if (!repo || !info) {
+      return <SimpleWelcome onOpened={openRepo} onEnterPro={() => enterPro('working')} />;
+    }
+    return (
+      <SimpleApp
+        key={repo}
+        repo={repo}
+        info={info}
+        status={status}
+        revision={revision}
+        refresh={refresh}
+        onOpenRepo={openRepo}
+        onEnterPro={enterPro}
+      />
+    );
+  }
+
   const meta = VIEW_META[view];
   const branchLabel = info ? (info.detached ? 'HEAD 分离' : info.isEmpty ? '（尚无提交）' : info.branch || '（未知分支）') : '';
   const syncLabel = info && info.upstream ? info.upstream + (info.ahead > 0 ? '↑' + info.ahead : '') + (info.behind > 0 ? '↓' + info.behind : '') : '';
@@ -357,6 +407,9 @@ function Shell() {
         </nav>
 
         <div className="sidebar__foot">
+          <button type="button" className="mode-return" onClick={enterSimple} title="切换回大字、少选项的简单模式">
+            <Sparkles size={13} /> 返回简单模式
+          </button>
           {info && (
             <div className="user" title={info.user.name + ' <' + info.user.email + '>'}>
               <span className="user__avatar">{(info.user.name || info.user.email || '?').slice(0, 1).toUpperCase()}</span>

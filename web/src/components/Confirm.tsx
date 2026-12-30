@@ -53,7 +53,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
             </>
           )}
         >
-          <div style={{ fontSize: 13, color: 'var(--text-2)', lineHeight: 1.65 }}>
+          <div className="confirm-message">
             {typeof state.message === 'string' ? <span style={{ whiteSpace: 'pre-wrap' }}>{state.message}</span> : state.message}
           </div>
         </Modal>

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, GitBranch, GitMerge,
-  GitCommitHorizontal, Layers, History, Sparkles, ArrowRight,
+  FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, GitBranch, ArrowRight,
 } from 'lucide-react';
 import type { RecentRepo, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -111,29 +110,6 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, statu
             </div>
           )}
         </div>
-      </div>
-
-      <div className="welcome-feature-grid">
-        <div className="welcome-feature">
-          <GitCommitHorizontal size={16} />
-          <div><strong>可视化历史</strong><span>彩色提交图、分支/标签引用、合并与分叉一眼看清；支持搜索、按作者/路径筛选与逐文件 diff、blame。</span></div>
-        </div>
-        <div className="welcome-feature">
-          <Layers size={16} />
-          <div><strong>细粒度暂存</strong><span>逐文件、逐 hunk 暂存 / 取消暂存，丢弃修改前先预览；提交支持 amend、signoff、--allow-empty。</span></div>
-        </div>
-        <div className="welcome-feature">
-          <GitMerge size={16} />
-          <div><strong>完整分支工作流</strong><span>创建 / 检出 / 合并 / 变基 / 重命名 / 删除分支；三方冲突对照合并、编辑结果、继续或中止操作。</span></div>
-        </div>
-        <div className="welcome-feature">
-          <History size={16} />
-          <div><strong>远程与高级工具</strong><span>fetch / pull / push、标签与储藏管理；交互式变基、工作树、子模块、bisect 二分调试、clean、reflog 与命令日志。</span></div>
-        </div>
-      </div>
-
-      <div className="welcome-foot">
-        <Sparkles size={13} /> 所有操作都在本机执行真实的 Git 命令，并写入「操作日志」可追溯；丢弃更改、删除分支 / 标签等不可逆操作会先弹窗确认，暂存、提交等可恢复的写操作直接执行。界面内不执行任意 shell 命令。
       </div>
 
       {modal && (

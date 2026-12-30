@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { HttpError, firstLine } from '../errors.ts';
 import type { JournalEntry } from '../../shared/types.ts';
 import { bumpRepoVersion } from './repo-version.ts';
@@ -115,6 +117,15 @@ export async function runGit(repo: string, args: string[], opts: GitRunOptions =
   // avoid inherited editor / pager overrides from the user's shell
   delete env.EDITOR;
   delete env.VISUAL;
+  // 从 Git Bash / MSYS 等 shell 启动时，TMPDIR/TMP/TEMP 常是 POSIX 路径 `/tmp`；
+  // 原生 Windows git 不认这个路径，提交时会报 `could not create temporary file`。
+  // 只在这种值不是本机有效目录时回退到系统临时目录。
+  if (process.platform === 'win32') {
+    for (const key of ['TMPDIR', 'TMP', 'TEMP'] as const) {
+      const value = env[key];
+      if (value && (value.startsWith('/') || !existsSync(value))) env[key] = tmpdir();
+    }
+  }
 
   return new Promise<GitResult>((resolve) => {
     const child = spawn('git', fullArgs, { cwd: repo, env, windowsHide: true });

@@ -9,6 +9,17 @@
 - 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
 - 改造前基线数据与说明：`docs/bench/BASELINE.md`、`api-baseline.json`、`ui-baseline.json`。
 - npm 脚本 `bench:fixtures` / `bench:api` / `bench:ui` / `bench`。
+- 简单模式（默认）：大字号、大按钮、每屏聚焦一个主要动作；欢迎页、保存修改、历史记录、上传下载、更多功能五个界面，以及逐步解决冲突与继续/取消合并的引导。
+- 简单模式保留完整能力入口：更多功能可进入分支、标签、暂存箱、工作台、冲突、高级工具、操作记录与专业模式；专业模式侧栏可一键「返回简单模式」，模式选择写入 localStorage。
+
+### Changed
+- 未保存过模式偏好的用户默认进入简单模式；专业模式保留原有全部 Git 视图与操作。
+- 欢迎页移除功能说明卡片与底部说明文字，保留主操作与最近项目。
+
+### Fixed
+- 修复从 Git Bash / MSYS 启动服务时 `TMPDIR`/`TMP`/`TEMP` 为 `/tmp` 导致 Windows 原生 git 提交报 `could not create temporary file` 的问题；检测到无效临时目录时回退到系统临时目录。
+- 修复视图显式刷新后仍命中旧快照 TTL、导致 fetch/pull 后的 ahead/behind 状态不更新的问题。
+- 修复简单模式上传被拒时的错误提示退化为兜底文案的问题，改为显示完整的远端拒绝原因。
 
 ## [0.1.0] - 2026-12-30
 
