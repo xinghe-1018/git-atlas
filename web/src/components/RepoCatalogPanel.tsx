@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   FolderGit2,
   FolderOpen,
+  Github,
   Loader2,
   RefreshCw,
   Search,
@@ -14,6 +15,7 @@ import type { CatalogEntry, RepoInfo, WorktreeStatus } from '@shared/types';
 import { fmtDate, parentPath, relTime } from '../lib/format';
 import {
   RepoQuery,
+  entriesWithLiveScan,
   repoCatalogStore,
   useRepoCatalog,
   type CatalogFilter,
@@ -21,6 +23,7 @@ import {
 } from '../lib/repoCatalog';
 import { SmError } from '../views/simple/SmError';
 import { plainError, type PlainError } from '../views/simple/shared';
+import { GithubImportModal } from '../views/simple/GithubImportModal';
 import '../catalog.css';
 
 let autoScanClaimed = false;
@@ -55,7 +58,7 @@ function entryTime(entry: CatalogEntry): number | null {
 }
 
 export interface RepoCatalogPanelProps {
-  onOpened: (repo: RepoInfo, status?: WorktreeStatus) => void;
+  onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
   store?: RepoCatalogStore;
 }
 
@@ -70,9 +73,9 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
   const [activePath, setActivePath] = useState<string | null>(null);
   const [error, setError] = useState<PlainError | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [ghOpen, setGhOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const bootedRef = useRef(false);
-  const unmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const uid = useId().replace(/:/g, '');
   const titleId = `cat-title-${uid}`;
   const listId = `cat-list-${uid}`;
@@ -81,12 +84,8 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
   const scanning = snap.scan?.status === 'running';
   const scan = snap.scan;
 
-  // 自动扫描：首次加载后目录为空/未扫描过时触发；会话内只触发一次。
+  // 自动全盘扫描：全部磁盘尚未完整扫描过时触发；每次页面加载只触发一次。
   useEffect(() => {
-    if (unmountTimerRef.current != null) {
-      clearTimeout(unmountTimerRef.current);
-      unmountTimerRef.current = null;
-    }
     let cancelled = false;
     const boot = async () => {
       if (bootedRef.current) return;
@@ -95,26 +94,24 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
       if (cancelled) return;
       const current = store.getSnapshot();
       if (!current.loaded) return;
-      const hasDiscovered = current.entries.some((entry) => entry.sources.includes('discovered'));
-      if ((current.scannedAt == null || !hasDiscovered) && claimAutoScan()) {
-        await store.scan({});
+      const fullDone = current.scanScope === 'all' && current.scannedAt != null;
+      if (!fullDone && claimAutoScan()) {
+        await store.scan({ scope: 'all' });
       }
     };
     void boot();
     return () => {
       cancelled = true;
       bootedRef.current = false;
-      // 延迟到下一宏任务：StrictMode 的模拟卸载不会取消正在进行的扫描。
-      unmountTimerRef.current = setTimeout(() => {
-        unmountTimerRef.current = null;
-        if (store.getSnapshot().scan?.status === 'running') void store.cancelScan();
-      }, 0);
+      // 扫描属于全局目录状态：页面切走（打开项目/打开 GitHub 导入）时继续在后台完成。
     };
   }, [store]);
 
   const query = useMemo(() => new RepoQuery(text, filter), [text, filter]);
-  const list = useMemo(() => query.apply(snap.entries), [query, snap.entries]);
-  const counts = useMemo(() => RepoQuery.counts(snap.entries), [snap.entries]);
+  const entries = useMemo(() => entriesWithLiveScan(snap), [snap]);
+  const savedPaths = useMemo(() => new Set(snap.entries.map((entry) => entry.path)), [snap.entries]);
+  const list = useMemo(() => query.apply(entries), [query, entries]);
+  const counts = useMemo(() => RepoQuery.counts(entries), [entries]);
 
   // 过滤后当前高亮项消失时清掉，避免 Enter 打开看不见的行。
   useEffect(() => {
@@ -180,7 +177,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
 
   const handleScan = () => {
     setError(null);
-    void store.scan({ preempt: true });
+    void store.scan({ scope: 'all', preempt: true });
   };
 
   const handleCancelScan = async () => {
@@ -237,25 +234,38 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
   };
 
   return (
+    <>
     <section className="cat" aria-labelledby={titleId} aria-busy={initialLoading || scanning || snap.loading}>
       <div className="cat-head">
         <h2 className="cat-head__title" id={titleId}>
           项目
-          {snap.loaded && <span className="cat-head__count">{snap.entries.length}</span>}
+          {snap.loaded && <span className="cat-head__count">{entries.length}</span>}
         </h2>
-        <button
-          type="button"
-          className="cat-scan"
-          onClick={handleScan}
-          disabled={scanning || snap.loading || cancelling}
-          aria-label={scanning ? '正在扫描本机项目' : scanDone ? '重新扫描本机项目' : '扫描本机项目'}
-          title={scanning ? '正在扫描本机项目' : scanDone ? '重新扫描本机项目' : '扫描本机项目'}
-        >
-          {scanning
-            ? <Loader2 className="cat-spin" size={12} aria-hidden="true" />
-            : <RefreshCw size={12} aria-hidden="true" />}
-          <span>{scanning ? '正在扫描…' : scanDone ? '重新扫描' : '扫描本机项目'}</span>
-        </button>
+        <div className="cat-head__actions">
+          <button
+            type="button"
+            className="cat-scan cat-gh"
+            onClick={() => setGhOpen(true)}
+            aria-label="从 GitHub 导入项目"
+            title="从 GitHub 导入项目"
+          >
+            <Github size={12} aria-hidden="true" />
+            <span>GitHub 导入</span>
+          </button>
+          <button
+            type="button"
+            className="cat-scan"
+            onClick={handleScan}
+            disabled={scanning || snap.loading || cancelling}
+            aria-label={scanning ? '正在扫描全部磁盘' : scanDone ? '重新扫描全部磁盘' : '扫描全部磁盘'}
+            title={scanning ? '正在扫描全部磁盘' : scanDone ? '重新扫描全部磁盘' : '扫描全部磁盘'}
+          >
+            {scanning
+              ? <Loader2 className="cat-spin" size={12} aria-hidden="true" />
+              : <RefreshCw size={12} aria-hidden="true" />}
+            <span>{scanning ? '正在扫描…' : scanDone ? '重新扫描' : '扫描全部磁盘'}</span>
+          </button>
+        </div>
       </div>
 
       <div className="cat-bar">
@@ -307,7 +317,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
           </button>
         ))}
         <span className="cat-count" role="status" aria-live="polite" aria-atomic="true">
-          {snap.loaded ? `${list.length} / ${snap.entries.length}` : ''}
+          {snap.loaded ? `${list.length} / ${entries.length}` : ''}
         </span>
       </div>
 
@@ -317,7 +327,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
             <>
               <Loader2 className="cat-spin cat-status__icon" size={12} aria-hidden="true" />
               <span className="cat-status__text">
-                正在扫描本机项目 · 已找到 {scan.repos.length} 个 · 已查看 {scan.visitedDirs} 个目录
+                正在扫描全部磁盘 · 已找到 {scan.repos.length} 个 · 已查看 {scan.visitedDirs} 个目录
               </span>
               <button
                 type="button"
@@ -453,7 +463,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
                   )}
                 </button>
                 <div className="cat-row__actions">
-                  {(entry.openable || entry.pinned) && (
+                  {(entry.openable || entry.pinned) && savedPaths.has(entry.path) && (
                     <button
                       type="button"
                       className={'cat-iconbtn cat-star' + (entry.pinned ? ' cat-star--on' : '')}
@@ -487,7 +497,7 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
 
       {showEmpty && (
         <div className="cat-empty" role="status">
-          {snap.entries.length > 0
+          {entries.length > 0
             ? '没有匹配的项目'
             : scanning
               ? '正在查找本机项目…'
@@ -499,6 +509,9 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
         <div className="cat-meta">
           {snap.scannedAt != null && (
             <span className="cat-meta__time">已扫描 {fmtDate(snap.scannedAt)}</span>
+          )}
+          {snap.scanScope === 'all' && (
+            <span className="cat-badge cat-badge--disc">全部磁盘</span>
           )}
           {snap.truncated && (
             <span className="cat-badge cat-badge--warn">
@@ -522,5 +535,12 @@ export function RepoCatalogPanel({ onOpened, store = repoCatalogStore }: RepoCat
         </div>
       )}
     </section>
+    {ghOpen && (
+      <GithubImportModal
+        onClose={() => setGhOpen(false)}
+        onOpened={(repo, status) => { setGhOpen(false); onOpened(repo, status); }}
+      />
+    )}
+    </>
   );
 }

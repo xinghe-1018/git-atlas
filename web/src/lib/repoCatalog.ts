@@ -27,6 +27,7 @@ export interface RepoCatalogSnapshot {
   readonly entries: readonly CatalogEntry[];
   readonly scanRoots: readonly string[];
   readonly scannedAt: string | null;
+  readonly scanScope: 'roots' | 'all' | null;
   readonly truncated: boolean;
   readonly errors: readonly ScanError[];
   readonly loading: boolean;
@@ -41,6 +42,7 @@ export interface RepoCatalogSnapshot {
 export interface ScanOptions {
   roots?: string[];
   mode?: ScanInput['mode'];
+  scope?: ScanInput['scope'];
   /** 用户显式发起扫描时，遇到 SCAN_BUSY 先取消旧扫描再重试一次。 */
   preempt?: boolean;
 }
@@ -132,6 +134,7 @@ export class RepoCatalogStore {
     entries: [],
     scanRoots: [],
     scannedAt: null,
+    scanScope: null,
     truncated: false,
     errors: [],
     loading: false,
@@ -214,6 +217,7 @@ export class RepoCatalogStore {
           entries: [...view.entries],
           scanRoots: [...view.scanRoots],
           scannedAt: view.scannedAt,
+          scanScope: view.scanScope ?? 'roots',
           truncated: view.truncated,
           errors: [...view.errors],
           loading: false,
@@ -252,6 +256,7 @@ export class RepoCatalogStore {
     const input: ScanInput = {};
     if (options.roots && options.roots.length > 0) input.roots = options.roots;
     if (options.mode) input.mode = options.mode;
+    if (options.scope) input.scope = options.scope;
     if (options.preempt) this.clearPoll();
     this.setSnapshot({ scanError: null });
     let state: ScanState;
@@ -503,4 +508,35 @@ export function isCatalogErrorCode(error: unknown, code: string): boolean {
 
 export function catalogErrorText(error: unknown): string {
   return catalogErrorMessage(error);
+}
+
+/**
+ * 扫描进行中时把服务端已找到的仓库先并入展示列表，避免整盘扫描期间「已找到 N 个」
+ * 与列表行数长期不一致。扫描完成后的目录快照会接管这些条目（来源/时间/固定等以服务端为准）。
+ */
+export function entriesWithLiveScan(snap: RepoCatalogSnapshot): CatalogEntry[] {
+  const base = [...snap.entries];
+  const scan = snap.scan;
+  if (!scan || scan.status !== 'running' || !Array.isArray(scan.repos) || scan.repos.length === 0) return base;
+  const seen = new Set(base.map((entry) => entry.path.toLowerCase()));
+  const live: CatalogEntry[] = [];
+  for (const repo of scan.repos) {
+    const key = repo.path.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    live.push({
+      path: repo.path,
+      name: repo.name,
+      exists: true,
+      isRepo: true,
+      kind: repo.kind,
+      bare: repo.kind === 'bare',
+      openable: true,
+      pinned: false,
+      lastOpened: null,
+      mtimeMs: repo.mtimeMs,
+      sources: ['discovered'],
+    });
+  }
+  return live.length > 0 ? RepoQuery.sort([...base, ...live]) : base;
 }

@@ -10,8 +10,9 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 
 | 模块 | 能力 |
 | --- | --- |
-| 极简模式（默认） | 紧凑的单屏工作台：顶栏只有项目 / 分支 / 同步 / 刷新 / 更多，主区是状态、单行保存与版本时间线；内联展开文件与逐文件 diff；支持保存并上传、撤销这次保存、一键下载 / 上传、dirty 时切换分支的三选一、冲突三选一处理。可在「更多」进入专业模式，随时返回 |
-| 仓库管理 | 本机仓库目录：最近打开 + 固定 + 自动扫描发现（默认目录、可过滤、可取消）合并在一个列表里；`Ctrl+K` 快速切换项目；打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；每 12 秒自动刷新状态，也可手动刷新 |
+| 极简模式（默认） | 紧凑的单屏工作台：顶栏只有项目 / 分支 / 同步 / 刷新 / 更多，主区是状态、单行保存与版本时间线；内联展开文件与逐文件 diff；支持保存并上传、撤销这次保存、一键下载 / 上传、dirty 时切换分支的三选一、冲突三选一处理。欢迎页可打开本机 / 新建 / 从网上下载 / 从 GitHub 导入；可在「更多」进入专业模式，随时返回 |
+| 仓库管理 | 本机仓库目录：最近打开 + 固定 + 自动扫描发现（默认目录、可过滤、可取消）合并在一个列表里；支持全盘扫描（所有磁盘根，扫描中实时逐行显示新发现的仓库）；`Ctrl+K` 快速切换项目；打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；每 12 秒自动刷新状态，也可手动刷新 |
+| GitHub 导入 | 用个人访问令牌登录 GitHub（`repo` 权限），列出 / 搜索账号可见仓库，点一行直接克隆到 `~/GitAtlas/<repo>` 并打开；登录后 fetch / pull / push 等自动带上仅对 `github.com` 生效的认证；令牌只保存在本机状态目录，不写进仓库配置、URL 或操作日志 |
 | 工作台 | 冲突 / 已暂存 / 更改 / 未跟踪分组；单文件暂存 / 取消暂存 / 丢弃；**逐 hunk 暂存与取消暂存**；提交（支持 `--amend`、`--signoff`、`--allow-empty`、`--no-verify`，`Ctrl+Enter` 提交）；未跟踪文件清理；diff 预览 |
 | 提交历史 | 可视化提交图（多泳道、合并环、HEAD / 分支 / 远程 / 标签引用徽章）；按消息、作者、路径、引用筛选；提交详情与文件 diff；**行级追溯（Blame）**；从任意提交新建分支 / 打标签 / cherry-pick / revert / reset（soft / mixed / hard） |
 | 分支 | 本地 / 远程分支列表；新建并检出、检出、重命名、删除（强制删除确认）；合并（`--no-ff`、`--squash`、自定义提交信息）；变基到指定分支 |
@@ -45,7 +46,7 @@ pnpm start
 pnpm dev
 ```
 
-可用环境变量：`PORT`（默认 `3210`）、`HOST`（默认 `127.0.0.1`，只监听本机回环）。
+可用环境变量：`PORT`（默认 `3210`）、`HOST`（默认 `127.0.0.1`，只监听本机回环）、`GIT_ATLAS_HOME`（状态目录，默认 `~/.git-atlas`，保存仓库目录索引与 GitHub 登录凭据）。联调 / 测试 GitHub 导入时可用 `GIT_ATLAS_GITHUB_API` 与 `GIT_ATLAS_GITHUB_CLONE_BASE` 指向本地模拟 API 与仓库目录。
 
 首次打开默认进入**极简模式**（模式记在 `localStorage` 的 `gitatlas.mode`，未设置时即极简）：欢迎页列出最近打开与本机扫描到的项目，可以直接打开，也可以当场新建项目或从网上下载。仓库路径保存在浏览器 `localStorage`，下次打开自动恢复。任何页面按 `Ctrl+K`（macOS 为 `Cmd+K`）可快速搜索并切换本机项目。
 
@@ -60,6 +61,14 @@ pnpm dev
 极简模式的设计取向参考了 Lazygit / Magit 的单屏多面板、Gitless 的「保存 / 发布」去暂存概念、Google Docs 版本历史与 Time Machine 的「时间线 + 就地预览」，以及 Things 3 的「一屏一个主要动作」。代价是合并提交本身不展示 diff（沿用 `git show --first-parent` 语义，文件列表显示相对第一父提交的改动），复杂的重写历史、逐 hunk 暂存、交互式变基等仍留在专业模式。
 
 架构取舍：极简模式的「保存」走后端 `POST /api/worktree/save` 的单请求管线（一次 git 锁内完成暂存 → 提交 → 可选推送），撤销走 `POST /api/worktree/undo-save`（只允许撤销最近一次非合并保存且保留工作区改动）；其余检查、切换分支、冲突解决复用现有 API。
+
+## 从 GitHub 导入
+
+1. 在欢迎页点「从 GitHub 导入」，粘贴一个有 `repo` 权限的个人访问令牌（可在弹窗里的「去 GitHub 创建令牌」直接打开创建页）。
+2. 登录成功后列出账号可见仓库，可直接搜索仓库名；点一行即克隆到 `~/GitAtlas/<repo>`（重名自动加序号）并在极简工作台打开。
+3. 登录状态下，GitHub 仓库的 clone / fetch / pull / push / 标签 / 子模块也会自动带上认证；认证只对 `https://github.com/` 生效。
+
+令牌只保存在状态目录的 `credentials.json`（接口响应、仓库 `.git/config`、远程 URL 与操作日志都不会出现令牌）；在弹窗里点「退出登录」即删除本机保存的令牌。本机只在登录时把令牌发送给 GitHub API，默认使用 `https://api.github.com`。
 
 ## 截图
 
@@ -111,10 +120,13 @@ git-atlas/
 │  │  ├─ save-pipeline.ts  # 原子保存 / 撤销保存 / 保存并推送
 │  │  ├─ catalog.ts        # 本机仓库目录（最近 / 固定 / 发现）、固定与扫描位置
 │  │  ├─ scanner.ts        # 有界目录扫描（quick / full、排除规则、取消、缓存）
-│  │  └─ discovery-service.ts # 扫描任务生命周期、进度与取消
+│  │  ├─ discovery-service.ts # 扫描任务生命周期、进度与取消（roots / 全盘 all）
+│  │  ├─ github.ts          # GitHub 登录、仓库列表/搜索、导入（克隆并打开）
+│  │  └─ github-auth.ts     # 本机凭据存储与仅对 github.com 生效的 git 认证环境
 │  ├─ routes/core.ts       # /api/repos /worktree /history /branches /tags…
 │  ├─ routes/ops.ts        # /api/ops /remotes /tags /stash /conflicts /advanced…
 │  ├─ routes/repos.ts      # /api/repos/catalog /pin /unpin /scan…
+│  ├─ routes/github.ts     # /api/github/status /login /logout /repos /import
 │  └─ routes/save.ts       # /api/worktree/save /undo-save
 ├─ shared/types.ts         # 前后端共享的请求 / 响应类型契约
 ├─ web/                    # React 19 + Vite 7 前端
@@ -123,13 +135,13 @@ git-atlas/
 │     ├─ App.tsx           # 应用外壳：仓库切换、导航、轮询、主题、操作横幅
 │     ├─ api.ts            # 类型化 API 客户端
 │     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal、QuickSwitcher、RepoCatalogPanel…
-│     ├─ views/            # 专业模式各视图 + simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / 弹窗）
+│     ├─ views/            # 专业模式各视图 + simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / GithubImportModal / 弹窗）
 │     ├─ lib/              # 提交图布局算法、格式化工具
 │     ├─ styles.css        # 设计令牌、布局、通用组件样式
 │     ├─ views.css         # 各视图专有样式
 │     ├─ simple.css        # 极简工作台（紧凑单屏）样式
 │     └─ catalog.css / quick-switcher.css # 仓库目录面板与快速切换样式
-├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save
+├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save / github
 ├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标
 ├─ scripts/acceptance/     # 端到端验收脚本（真实 HTTP + 临时仓库，67 项检查）
 └─ docs/                   # API 参考、体验升级大纲、调研文档（docs/research）、基准基线与原始数据
@@ -139,7 +151,7 @@ git-atlas/
 
 - **命令透明**：所有变更操作都调用真实 `git` 子进程；不直接改写 `.git` 索引或对象库。每条命令与输出都进入操作日志（内存保留最近 500 条，重启后清空；不落盘）。
 - **危险操作有确认**：丢弃更改、删除分支 / 标签 / 储藏 / 工作树 / 未跟踪文件、硬重置、强制推送、变基、clean 等均弹出确认；`clean` 另有不可恢复警告。
-- **本地优先**：默认只绑定 `127.0.0.1` 且没有账户鉴权，设计为单人本机工具，请勿直接暴露到公网或不可信网络。远程操作使用系统 Git 的凭据配置（SSH agent / credential helper）。
+- **本地优先**：默认只绑定 `127.0.0.1` 且没有账户鉴权，设计为单人本机工具，请勿直接暴露到公网或不可信网络。远程操作使用系统 Git 的凭据配置（SSH agent / credential helper）；另可选登录 GitHub，令牌只落盘在状态目录 `credentials.json`，通过进程环境注入仅对 `https://github.com/` 生效的认证头，不写进仓库配置、远程 URL 或操作日志；`.git-atlas` 为状态目录，请勿提交或共享。
 - **参数安全**：路径与用户输入均作为独立 argv 传给 `git`，不拼接 shell；仓库路径要求是真实目录并会被规范化。
 - **刷新机制**：前端定时轮询（12 秒）并在窗口获得焦点时刷新；不监听文件系统事件，外部终端改仓库后最迟一个轮询周期可见，也可点右上角手动刷新。
 
@@ -157,6 +169,7 @@ pnpm test
 - `tests/scanner.test.ts`：有界目录扫描（深度、排除规则、符号链接/junction 防环、取消、缓存复用、错误汇总）。
 - `tests/repos.test.ts`：仓库目录（最近/固定/发现合并、pin/unpin、forget、扫描位置、缺失路径与裸仓库识别）。
 - `tests/save.test.ts`：原子保存管线（自动/手写说明、无改动、未跟踪文件、保存并推送、部分失败、撤销保存的各种拒绝条件与 HEAD 移动）。
+- `tests/github.test.ts`：GitHub 登录 / 退出、仓库列表与搜索、导入到指定目录、失败清理、令牌不落盘到仓库配置与响应；用本地 mock API 与裸仓库覆盖全链路。
 
 完整跑完约需 2–3 分钟（ops / save 测试会真实执行多次克隆、推送、合并与 rebase）。仓库目录与扫描相关测试使用临时 `GIT_ATLAS_HOME`，不会污染真实的最近列表。
 

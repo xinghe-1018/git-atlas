@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### Added
+- 全盘仓库扫描：`POST /api/repos/scan` 支持 `scope: "all"`（扫描本机所有磁盘根，预算 300000 目录 / 120s / 5000 仓库、深度 8）；扫描中仓库目录实时逐行显示新发现的项目，切走页面或打开仓库不取消扫描；成功后整体替换 discovered，并把上次扫描范围记入 `RepoCatalogView.scanScope`。
+- GitHub 登录与导入：欢迎页新增「从 GitHub 导入」，用个人访问令牌登录后列出 / 搜索账号可见仓库，点一行克隆到 `~/GitAtlas/<repo>` 并直接打开；登录后 clone / fetch / pull / push 等自动注入仅对 `https://github.com/` 生效的认证；令牌只保存在状态目录 `credentials.json`，可一键退出登录。
+- GitHub 相关 API：`GET /api/github/status`、`POST /api/github/login`、`POST /api/github/logout`、`GET /api/github/repos`、`POST /api/github/import`；新增 `tests/github.test.ts` 用本地 mock API 与裸仓库覆盖登录、列表、搜索、导入、失败清理与令牌隔离。
 - 体验升级准备：`docs/EXPERIENCE-UPGRADE.md`（P0 / P1 / P2 大纲、8 条原则 × 状态矩阵验收、100× 定义与风险对策）。
 - 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
 - 改造前基线数据与说明：`docs/bench/BASELINE.md`、`api-baseline.json`、`ui-baseline.json`。
@@ -17,6 +20,8 @@
 - 极简分支面板：切换 / 搜索 / 新建并切换分支；有未保存修改时提供「先保存再切换 / 暂存改动再切换 / 取消」，暂存后提示已放进暂存箱。
 
 ### Changed
+- 欢迎页新增第四个入口「从 GitHub 导入」；专业模式「打开仓库」弹窗也接入本机仓库目录面板，并精简其中的说明文字。
+- 仓库目录全盘扫描结果会随扫描进度流式出现；扫描任务改为全局后台任务，离开欢迎页后继续完成并自动合并。
 - 未保存过模式偏好的用户默认进入极简模式；专业模式保留原有全部 Git 视图与操作。
 - 推送被拒（例如网上有新提交）后自动补一次 fetch，让顶栏从「上传」切到「下载」，不再卡在没有下载入口的提示上；合并 / 变基等进行中时同步按钮显示「合并中」并禁用。
 - 欢迎页移除功能说明卡片与底部说明文字，保留主操作与最近项目。
@@ -24,6 +29,8 @@
 - 极简工作台改为紧凑单屏信息架构：顶栏承载项目 / 分支 / 同步 / 刷新 / 更多，主区由状态行、单行保存、版本时间线与内联详情组成，同步与更多不再占用底部标签栏。
 
 ### Fixed
+- GitHub 导入 / 登录错误在极简模式下直接显示服务端可读原因，不再叠加重复详情或显示无关的权限说明。
+- 修正仓库扫描测试中全盘预算的过时断言（与新预算 300000 / 120s / 5000 对齐）。
 - 修复从 Git Bash / MSYS 启动服务时 `TMPDIR`/`TMP`/`TEMP` 为 `/tmp` 导致 Windows 原生 git 提交报 `could not create temporary file` 的问题；检测到无效临时目录时回退到系统临时目录。
 - 修复视图显式刷新后仍命中旧快照 TTL、导致 fetch/pull 后的 ahead/behind 状态不更新的问题。
 - 修复简单模式上传被拒时的错误提示退化为兜底文案的问题，改为显示完整的远端拒绝原因。

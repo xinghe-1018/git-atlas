@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDir, normKey, normPath, samePath } from './repo-paths.ts';
-import type { PinnedRepo, RecentRepo, ScanError } from '../../shared/types.ts';
+import type { PinnedRepo, RecentRepo, ScanError, ScanScope } from '../../shared/types.ts';
 
 export const MAX_RECENT = 50;
 export const MAX_DISCOVERED = 1000;
@@ -21,6 +21,8 @@ export interface StoredLastScan {
   complete: boolean;
   truncated: boolean;
   errors: ScanError[];
+  /** 扫描范围；旧数据缺省按 roots 处理。 */
+  scope?: ScanScope;
 }
 export interface CatalogFileV2 {
   version: 2;
@@ -143,6 +145,7 @@ function sanitizeLastScan(raw: unknown): StoredLastScan | null {
     complete: r.complete === true,
     truncated: r.truncated === true,
     errors: sanitizeErrors(r.errors),
+    ...(r.scope === 'all' || r.scope === 'roots' ? { scope: r.scope } : {}),
   };
 }
 
@@ -250,6 +253,16 @@ export class RepoRegistry {
     this.writeCatalog(cat);
   }
 
+  /** 全盘扫描成功完成：用本次结果整体替换 discovered（不保留盘符根以外的旧记录）。 */
+  replaceAllDiscovered(records: StoredDiscovered[]): void {
+    const cat = this.readCatalog().data;
+    const map = new Map<string, StoredDiscovered>();
+    for (const rec of records) map.set(normKey(rec.path), this.normalizeDiscovered(rec));
+    cat.discovered = [...map.values()];
+    this.capDiscovered(cat);
+    this.writeCatalog(cat);
+  }
+
   removeDiscoveredByRoot(root: string): void {
     const cat = this.readCatalog().data;
     const next = cat.discovered.filter((d) => !samePath(d.scanRoot, root));
@@ -295,6 +308,7 @@ export class RepoRegistry {
       complete: last.complete === true,
       truncated: last.truncated === true,
       errors: sanitizeErrors(last.errors),
+      ...(last.scope === 'all' || last.scope === 'roots' ? { scope: last.scope } : {}),
     };
     this.writeCatalog(cat);
   }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { git, runGit, gitResult, type GitResult } from './exec.ts';
 import { getGitDir, detectOperation, safeRef, requireString } from './repo.ts';
 import { HttpError, badRequest, firstLine } from '../errors.ts';
+import { githubAuthConfigEnv } from './github-auth.ts';
 import type {
   OpResult, RemoteInfo, BranchInfo, BranchesResult, TagInfo, StashEntry, ReflogEntry,
   ConflictFile, ConflictFileContent, RebasePlanCommit, WorktreeInfo, SubmoduleInfo,
@@ -11,6 +12,11 @@ import type {
 } from '../../shared/types.ts';
 
 // ---------- helpers ----------
+
+/** 网络类操作的 git 环境：关闭交互提示，并在已登录 GitHub 时为 github.com 注入认证头（不落盘、不进日志）。 */
+function netEnv(extra: Record<string, string> = {}): Record<string, string> {
+  return { GIT_TERMINAL_PROMPT: '0', ...githubAuthConfigEnv(), ...extra };
+}
 
 function combineOutput(r: GitResult): string {
   const out = r.stdout.trim();
@@ -177,7 +183,7 @@ export async function deleteBranch(repo: string, input: { name?: unknown; force?
     if (slash <= 0 || slash === name.length - 1) throw badRequest('删除远程分支需要 name 为 <remote>/<branch> 形式');
     const remoteName = safeRef(name.slice(0, slash), 'name');
     const branchName = safeRef(name.slice(slash + 1), 'name');
-    return runOp(repo, ['push', remoteName, '--delete', branchName], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+    return runOp(repo, ['push', remoteName, '--delete', branchName], { timeoutMs: 120_000, env: netEnv() });
   }
   return runOp(repo, ['branch', input.force ? '-D' : '-d', name]);
 }
@@ -318,7 +324,7 @@ export async function fetchRemote(repo: string, input: { remote?: unknown; prune
     args.push('--all');
     if (prune) args.push('--prune');
   }
-  return runOp(repo, args, { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, args, { timeoutMs: 120_000, env: netEnv() });
 }
 
 export async function pullRemote(repo: string, input: { remote?: unknown; branch?: unknown; mode?: unknown; autostash?: unknown }): Promise<OpResult> {
@@ -347,7 +353,7 @@ export async function pullRemote(repo: string, input: { remote?: unknown; branch
   return runOp(repo, args, {
     conflict: true,
     timeoutMs: 120_000,
-    env: { GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
+    env: netEnv({ GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' }),
   });
 }
 
@@ -370,7 +376,7 @@ export async function pushRemote(repo: string, input: { remote?: unknown; branch
   } else if (remote) {
     args.push(remote);
   }
-  return runOp(repo, args, { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, args, { timeoutMs: 120_000, env: netEnv() });
 }
 
 // ---------- tags ----------
@@ -417,7 +423,7 @@ export async function deleteTag(repo: string, input: { name?: unknown; remoteNam
     const remote = safeRef(remoteName, 'remoteName');
     const remoteRes = await runOp(repo, ['push', remote, '--delete', `refs/tags/${name}`], {
       timeoutMs: 120_000,
-      env: { GIT_TERMINAL_PROMPT: '0' },
+      env: netEnv(),
     });
     output = joinOutputs(output, remoteRes.output);
   }
@@ -430,7 +436,7 @@ export async function pushTag(repo: string, input: { remote?: unknown; name?: un
   const args = ['push', remote];
   if (name) args.push(`refs/tags/${safeRef(name, 'name')}`);
   else args.push('--tags');
-  return runOp(repo, args, { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, args, { timeoutMs: 120_000, env: netEnv() });
 }
 
 // ---------- stash ----------
@@ -842,19 +848,19 @@ export async function updateSubmodules(repo: string, input: { init?: unknown; re
   if (input.recursive) args.push('--recursive');
   const p = optionalString(input.path);
   if (p) args.push('--', toPosixRelPath(p, 'path'));
-  return runOp(repo, args, { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, args, { timeoutMs: 120_000, env: netEnv() });
 }
 
 export async function syncSubmodules(repo: string, input: { recursive?: unknown }): Promise<OpResult> {
   const args = ['submodule', 'sync'];
   if (input.recursive) args.push('--recursive');
-  return runOp(repo, args, { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, args, { timeoutMs: 120_000, env: netEnv() });
 }
 
 export async function addSubmodule(repo: string, input: { url?: unknown; path?: unknown }): Promise<OpResult> {
   const url = safeRef(input.url, 'url');
   const rel = toPosixRelPath(input.path, 'path');
-  return runOp(repo, ['submodule', 'add', url, rel], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  return runOp(repo, ['submodule', 'add', url, rel], { timeoutMs: 120_000, env: netEnv() });
 }
 
 // ---------- advanced: bisect ----------

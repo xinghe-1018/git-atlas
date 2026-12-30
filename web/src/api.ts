@@ -5,6 +5,7 @@ import type {
   JournalEntry, JournalSummaryEntry, BlameLine, CreateBranchInput, MergeInput, PullInput, PushInput, StashPushInput,
   ResolveConflictInput, ResetInput,
   ReposResponse, RepoCatalogView, PinResult, UnpinResult, ScanState, ScanInput, ScanRootsResult,
+  GithubStatus, GithubReposResult, GithubImportInput,
   SaveInput, SaveResult, UndoSaveInput, UndoSaveResult,
 } from '@shared/types';
 
@@ -97,6 +98,14 @@ export const api = {
   cloneRepo: (url: string, path: string, branch?: string) =>
     post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/clone', { url, path, branch }),
   removeRecent: (path: string) => post<{ ok: true }>('/api/repos/remove-recent', { path }),
+
+  // ---- github ----
+  githubStatus: () => get<GithubStatus>('/api/github/status'),
+  githubLogin: (token: string) => post<GithubStatus>('/api/github/login', { token }),
+  githubLogout: () => post<{ authenticated: false }>('/api/github/logout'),
+  githubRepos: (query = '', page = 1) => get<GithubReposResult>('/api/github/repos', { query, page }),
+  githubImport: (input: GithubImportInput) =>
+    post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/github/import', input),
   fsList: (path?: string) => get<FsListResult>('/api/fs/list', { path }),
   repoInfo: (repo: string) => get<RepoInfo>('/api/repo/info', { repo }),
   snapshot: (repo: string, fresh = false) =>

@@ -245,6 +245,8 @@ export interface ApiError {
 export type CatalogSource = 'recent' | 'pinned' | 'discovered' | 'manual';
 export type CatalogEntryKind = 'worktree' | 'bare' | 'other' | 'missing';
 export type ScanMode = 'quick' | 'full';
+/** roots：只扫描指定/派生的少数根目录；all：扫描整台电脑的所有磁盘。 */
+export type ScanScope = 'roots' | 'all';
 export type ScanStatus = 'running' | 'done' | 'cancelled';
 export type ScanStopReason = 'cancelled' | 'maxDirs' | 'maxMs' | 'maxRepos' | 'error';
 
@@ -278,6 +280,7 @@ export interface ScannedRepo {
 export interface ScanState {
   scanId: string;
   status: ScanStatus;
+  scope?: ScanScope;
   roots: string[];
   repos: ScannedRepo[];
   visitedDirs: number;
@@ -292,12 +295,14 @@ export interface ScanState {
   reused?: boolean;
 }
 
-export interface ScanInput { roots?: string[]; depth?: number; mode?: ScanMode; waitMs?: number }
+export interface ScanInput { roots?: string[]; depth?: number; mode?: ScanMode; waitMs?: number; scope?: ScanScope }
 
 export interface RepoCatalogView {
   entries: CatalogEntry[];
   scanRoots: string[];
   scannedAt: string | null;
+  /** 上一次完成的扫描范围；旧数据没有该字段时按 roots 处理。 */
+  scanScope?: ScanScope | null;
   truncated: boolean;
   errors: ScanError[];
 }
@@ -306,6 +311,52 @@ export interface ReposResponse { recent: RecentRepo[]; pinned: PinnedRepo[] }
 export interface PinResult { ok: true; entry: CatalogEntry }
 export interface UnpinResult { ok: true; entry: CatalogEntry | null }
 export interface ScanRootsResult { ok: true; scanRoots: string[] }
+
+// ---------- GitHub login / import ----------
+export interface GithubUser {
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+  htmlUrl: string | null;
+}
+
+export interface GithubStatus {
+  authenticated: boolean;
+  user: GithubUser | null;
+}
+
+export interface GithubRepo {
+  id: number;
+  name: string;
+  fullName: string;
+  owner: string;
+  private: boolean;
+  fork: boolean;
+  archived: boolean;
+  cloneUrl: string;
+  htmlUrl: string;
+  defaultBranch: string;
+  description: string | null;
+  language: string | null;
+  stars: number;
+  updatedAt: string | null;
+  pushedAt: string | null;
+}
+
+export interface GithubReposResult {
+  repos: GithubRepo[];
+  page: number;
+  hasMore: boolean;
+  total?: number;
+}
+
+export interface GithubImportInput {
+  /** owner/repo */
+  fullName: string;
+  /** 可选的克隆目标目录；省略时自动放在 ~/GitAtlas/<repo>。 */
+  path?: string;
+  branch?: string;
+}
 
 // ---------- atomic save / undo-save ----------
 export interface SaveInput {

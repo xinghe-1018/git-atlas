@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError, badRequest, conflict } from '../errors.ts';
-import { normKey } from './repo-paths.ts';
-import { MAX_SCAN_DEPTH, MAX_SCAN_ERRORS, LocalRepoScanner, SCAN_DEPTH } from './scanner.ts';
+import { normKey, normPath } from './repo-paths.ts';
+import {
+  MAX_SCAN_DEPTH, MAX_SCAN_DEPTH_ALL, MAX_SCAN_ERRORS, LocalRepoScanner, SCAN_DEPTH,
+  SCAN_LIMITS_ALL, listMachineRoots,
+} from './scanner.ts';
 import type { RawScanResult, ScanRunOptions } from './scanner.ts';
 import type { RepoCatalog } from './catalog.ts';
-import type { ScanError, ScanMode, ScanState } from '../../shared/types.ts';
+import type { ScanError, ScanMode, ScanScope, ScanState } from '../../shared/types.ts';
 
 export interface ScannerLike {
   scan(opts: ScanRunOptions): Promise<RawScanResult>;
@@ -15,6 +18,8 @@ export interface RepoDiscoveryOptions {
   scanner?: ScannerLike;
   now?: () => number;
   homeDir?: string;
+  /** 全盘扫描用：返回本机所有磁盘根；默认 listMachineRoots()。 */
+  machineRoots?: () => string[];
   defaultWaitMs?: number;
   retentionMs?: number;
   maxTerminal?: number;
@@ -24,6 +29,7 @@ interface Job {
   id: string;
   key: string;
   roots: string[];
+  scope: ScanScope;
   mode: ScanMode;
   depth: number;
   state: ScanState;
@@ -39,6 +45,12 @@ const MAX_WAIT_MS = 10000;
 const DEFAULT_RETENTION_MS = 10 * 60_000;
 const DEFAULT_MAX_TERMINAL = 5;
 
+function parseScope(raw: unknown): ScanScope {
+  if (raw === undefined) return 'roots';
+  if (raw === 'roots' || raw === 'all') return raw;
+  throw badRequest('scope 必须是 roots 或 all');
+}
+
 function shortError(err: unknown): string {
   if (err instanceof Error) {
     const line = err.message.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || err.name || '扫描失败';
@@ -53,10 +65,10 @@ function parseMode(raw: unknown): ScanMode {
   throw badRequest('mode 必须是 quick 或 full');
 }
 
-function parseDepth(raw: unknown, mode: ScanMode): number {
-  if (raw === undefined) return SCAN_DEPTH[mode];
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > MAX_SCAN_DEPTH) {
-    throw badRequest(`depth 必须是 0..${MAX_SCAN_DEPTH} 的整数`);
+function parseDepth(raw: unknown, fallback: number, max: number): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > max) {
+    throw badRequest(`depth 必须是 0..${max} 的整数`);
   }
   return raw;
 }
@@ -73,11 +85,16 @@ function parseBody(input: unknown): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
+function normPathLike(p: string): string {
+  return normPath(p);
+}
+
 function cloneState(job: Job, elapsedMs: number): ScanState {
   const s = job.state;
   const out: ScanState = {
     scanId: s.scanId,
     status: s.status,
+    ...(s.scope !== undefined ? { scope: s.scope } : {}),
     roots: [...s.roots],
     repos: s.repos.map((r) => ({ ...r })),
     visitedDirs: s.visitedDirs,
@@ -102,6 +119,7 @@ export class RepoDiscoveryService {
   private readonly scanner: ScannerLike;
   private readonly now: () => number;
   private readonly homeDir?: string;
+  private readonly machineRoots: () => string[];
   private readonly defaultWaitMs: number;
   private readonly retentionMs: number;
   private readonly maxTerminal: number;
@@ -114,6 +132,7 @@ export class RepoDiscoveryService {
     this.scanner = opts.scanner ?? new LocalRepoScanner();
     this.now = opts.now ?? (() => Date.now());
     this.homeDir = opts.homeDir;
+    this.machineRoots = opts.machineRoots ?? listMachineRoots;
     this.defaultWaitMs = opts.defaultWaitMs ?? DEFAULT_WAIT_MS;
     this.retentionMs = opts.retentionMs ?? DEFAULT_RETENTION_MS;
     this.maxTerminal = opts.maxTerminal ?? DEFAULT_MAX_TERMINAL;
@@ -125,32 +144,43 @@ export class RepoDiscoveryService {
 
   async start(input: unknown): Promise<ScanState> {
     const body = parseBody(input);
-    const mode = parseMode(body.mode);
-    const depth = parseDepth(body.depth, mode);
+    const scope = parseScope(body.scope);
     const waitMs = parseWaitMs(body.waitMs, this.defaultWaitMs);
     const rawRoots = body.roots;
     const explicit = !(rawRoots === undefined || (Array.isArray(rawRoots) && rawRoots.length === 0));
-    // 先只校验+合并得到 roots/key，不做写盘；占用检查通过后才持久化 roots（409/参数错误无副作用）。
-    let roots: string[] = explicit
-      ? this.catalog.previewScanRoots(rawRoots)
-      : this.catalog.effectiveRoots();
-    if (roots.length === 0) throw badRequest('没有可用的扫描根目录');
+    if (scope === 'all' && explicit) throw badRequest('全盘扫描不需要指定 roots');
 
-    const key = `${mode}|${depth}|${roots.map((r) => normKey(r)).sort().join('|')}`;
+    const mode: ScanMode = scope === 'all' ? 'full' : parseMode(body.mode);
+    const maxDepth = scope === 'all' ? MAX_SCAN_DEPTH_ALL : MAX_SCAN_DEPTH;
+    const depth = parseDepth(body.depth, scope === 'all' ? MAX_SCAN_DEPTH_ALL : SCAN_DEPTH[mode], maxDepth);
+    let roots: string[];
+    if (scope === 'all') {
+      roots = this.machineRoots().map((r) => normPathLike(r));
+      if (roots.length === 0) throw badRequest('没有可用的磁盘');
+    } else {
+      // 先只校验+合并得到 roots/key，不做写盘；占用检查通过后才持久化 roots（409/参数错误无副作用）。
+      roots = explicit ? this.catalog.previewScanRoots(rawRoots) : this.catalog.effectiveRoots();
+      if (roots.length === 0) throw badRequest('没有可用的扫描根目录');
+    }
+
+    const key = `${scope}|${mode}|${depth}|${roots.map((r) => normKey(r)).sort().join('|')}`;
     const active = this.active;
     if (active && active.state.status === 'running') {
       if (active.key === key) return { ...this.snapshot(active), reused: true };
       throw conflict('已有扫描进行中', 'SCAN_BUSY', { scanId: active.id });
     }
 
-    roots = explicit ? this.catalog.addScanRoots(rawRoots) : this.catalog.ensureScanRoots();
-    if (roots.length === 0) throw badRequest('没有可用的扫描根目录');
+    if (scope !== 'all') {
+      roots = explicit ? this.catalog.addScanRoots(rawRoots) : this.catalog.ensureScanRoots();
+      if (roots.length === 0) throw badRequest('没有可用的扫描根目录');
+    }
 
     const id = `scan_${randomUUID()}`;
     const startedAt = this.now();
     const state: ScanState = {
       scanId: id,
       status: 'running',
+      scope,
       roots: [...roots],
       repos: [],
       visitedDirs: 0,
@@ -163,7 +193,7 @@ export class RepoDiscoveryService {
       added: 0,
     };
     const job: Job = {
-      id, key, roots: [...roots], mode, depth, state,
+      id, key, roots: [...roots], scope, mode, depth, state,
       abort: new AbortController(), startedAt, terminalAt: null, cancelled: false, done: Promise.resolve(),
     };
     this.jobs.set(id, job);
@@ -295,6 +325,7 @@ export class RepoDiscoveryService {
         roots: job.roots,
         depth: job.depth,
         mode: job.mode,
+        ...(job.scope === 'all' ? { limits: SCAN_LIMITS_ALL, maxDepthLimit: MAX_SCAN_DEPTH_ALL } : {}),
         ...(this.homeDir !== undefined ? { homeDir: this.homeDir } : {}),
         signal: job.abort.signal,
         onUpdate: (p) => {
@@ -349,7 +380,7 @@ export class RepoDiscoveryService {
       job.state.truncated = result.truncated === true;
       if (result.stoppedBy) job.state.stoppedBy = result.stoppedBy; else delete job.state.stoppedBy;
       job.state.errors = this.capErrors(result.errors ?? []);
-      const added = this.catalog.mergeScan(result, job.roots);
+      const added = this.catalog.mergeScan(result, job.roots, { replaceAll: job.scope === 'all' });
       const scannedAt = new Date(now).toISOString();
       job.state.scannedAt = scannedAt;
       job.state.added = added;
@@ -359,6 +390,7 @@ export class RepoDiscoveryService {
         complete: job.state.complete,
         truncated: job.state.truncated,
         errors: job.state.errors,
+        scope: job.scope,
       });
       job.terminalAt = now;
       this.registerTerminal(job);

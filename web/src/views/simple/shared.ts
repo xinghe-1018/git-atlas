@@ -40,7 +40,9 @@ export function plainError(err: unknown, fallback: string): PlainError {
   const reason = typeof rec?.reason === 'string' ? rec.reason : undefined;
   const skipped = typeof rec?.skipped === 'string' ? rec.skipped : undefined;
   let title = fallback;
-  if (code === 'IDENTITY_MISSING') {
+  if (code && code.startsWith('GITHUB_')) {
+    title = (err instanceof ApiError && err.message) || fallback;
+  } else if (code === 'IDENTITY_MISSING') {
     title = '还没有设置名字和邮箱，请到专业模式里设置。';
   } else if (code === 'UNDO_NOT_SAVE') {
     title = '只能撤销最近一次由这里完成的保存。';

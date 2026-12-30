@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, FolderOpen, FolderPlus } from 'lucide-react';
+import { Download, FolderOpen, FolderPlus, Github } from 'lucide-react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { parentPath } from '../../lib/format';
 import { RepoCatalogPanel } from '../../components/RepoCatalogPanel';
@@ -7,6 +7,7 @@ import { repoCatalogStore } from '../../lib/repoCatalog';
 import { SmLogo } from './SmLogo';
 import { SimpleFolderModal } from './SimpleFolderModal';
 import { SimpleCreateModal } from './SimpleCreateModal';
+import { GithubImportModal } from './GithubImportModal';
 
 export function SimpleWelcome({ onOpened, onEnterPro }: {
   onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
@@ -15,6 +16,7 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderStart, setFolderStart] = useState<string | null>(null);
   const [createMode, setCreateMode] = useState<'init' | 'clone' | null>(null);
+  const [githubOpen, setGithubOpen] = useState(false);
 
   function chooseFolder() {
     const entries = repoCatalogStore.getSnapshot().entries;
@@ -51,6 +53,9 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
           <button type="button" className="sm-btn sm-btn--secondary" onClick={() => setCreateMode('clone')}>
             <Download size={15} /> 从网上下载
           </button>
+          <button type="button" className="sm-btn sm-btn--secondary" onClick={() => setGithubOpen(true)}>
+            <Github size={15} /> 从 GitHub 导入
+          </button>
         </div>
 
         <RepoCatalogPanel onOpened={onOpened} />
@@ -68,6 +73,12 @@ export function SimpleWelcome({ onOpened, onEnterPro }: {
           mode={createMode}
           onClose={() => setCreateMode(null)}
           onOpened={(repo, status) => { setCreateMode(null); onOpened(repo, status); }}
+        />
+      )}
+      {githubOpen && (
+        <GithubImportModal
+          onClose={() => setGithubOpen(false)}
+          onOpened={(repo, status) => { setGithubOpen(false); onOpened(repo, status); }}
         />
       )}
     </div>

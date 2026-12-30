@@ -183,6 +183,7 @@ export class RepoCatalog {
       entries,
       scanRoots: scan.scanRoots,
       scannedAt: scan.scannedAt,
+      scanScope: scan.scanScope,
       truncated: scan.truncated,
       errors: scan.errors,
     };
@@ -298,8 +299,8 @@ export class RepoCatalog {
     return this.registry.listScanRoots();
   }
 
-  /** 仅由 RepoDiscoveryService 调用；返回 added（新增进目录的路径数）。 */
-  mergeScan(result: RawScanResult, scannedRoots: string[]): number {
+  /** 仅由 RepoDiscoveryService 调用；返回 added（新增进目录的路径数）。replaceAll 用于全盘扫描：成功时整体替换 discovered。 */
+  mergeScan(result: RawScanResult, scannedRoots: string[], opts: { replaceAll?: boolean } = {}): number {
     const now = this.now();
     const records: StoredDiscovered[] = [];
     const seen = new Set<string>();
@@ -322,7 +323,10 @@ export class RepoCatalog {
       // 记录前统计：已存在（recent/pin/discovered）则不算新增。
       if (!this.registry.isKnown(rec.path)) added++;
     }
-    if (result.complete && !result.truncated) this.registry.replaceDiscoveredForRoots(scannedRoots, records);
+    if (result.complete && !result.truncated) {
+      if (opts.replaceAll) this.registry.replaceAllDiscovered(records);
+      else this.registry.replaceDiscoveredForRoots(scannedRoots, records);
+    }
     else this.registry.upsertDiscovered(records);
     return added;
   }
@@ -331,11 +335,12 @@ export class RepoCatalog {
     this.registry.setLastScan(last);
   }
 
-  scanSnapshot(): { scanRoots: string[]; scannedAt: string | null; truncated: boolean; errors: ScanError[] } {
+  scanSnapshot(): { scanRoots: string[]; scannedAt: string | null; scanScope: 'roots' | 'all'; truncated: boolean; errors: ScanError[] } {
     const last = this.registry.getLastScan();
     return {
       scanRoots: this.effectiveRoots(),
       scannedAt: last?.scannedAt ?? null,
+      scanScope: last?.scope ?? 'roots',
       truncated: last?.truncated ?? false,
       errors: last ? last.errors.map((e) => ({ ...e })) : [],
     };

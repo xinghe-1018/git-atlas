@@ -9,6 +9,7 @@ import { normPath, samePath, isDir, pathExists, resolveRepoPaths, detectOperatio
 import { getSnapshot, freshSnapshot } from './session.ts';
 import { RepoRegistry } from './repo-registry.ts';
 import { RepoCatalog } from './catalog.ts';
+import { githubAuthConfigEnv } from './github-auth.ts';
 
 export { normPath, samePath, isDir, pathExists, detectOperation };
 
@@ -145,7 +146,9 @@ export async function cloneRepo(input: { url?: string; path?: string; branch?: s
   const args = ['clone'];
   if (input.branch && input.branch.trim()) args.push('--branch', input.branch.trim());
   args.push('--', url, dest);
-  const r = await runGit(os.homedir(), args, { timeoutMs: 300_000 });
+  // 已登录 GitHub 时，手动克隆 GitHub 地址也自动带上认证（仅对 github.com 生效）。
+  const env = { GIT_TERMINAL_PROMPT: '0', ...githubAuthConfigEnv() };
+  const r = await runGit(os.homedir(), args, { timeoutMs: 300_000, env });
   if (r.code !== 0) throw new HttpError(422, r.stderr.trim().split(/\r?\n/)[0] || '克隆失败', { code: 'GIT_FAILED', detail: r.stderr, command: r.command });
   rememberRepo(dest);
   return (await freshSnapshot(dest)).repo;

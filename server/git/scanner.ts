@@ -19,6 +19,9 @@ export const SCAN_LIMITS_BY_MODE: Record<ScanMode, ScanLimits> = {
 
 export const SCAN_DEPTH: Record<ScanMode, number> = { quick: 3, full: 5 };
 export const MAX_SCAN_DEPTH = 6;
+/** 全盘扫描（scope='all'）的预算与深度上限：覆盖整台电脑的所有磁盘。 */
+export const SCAN_LIMITS_ALL: ScanLimits = { maxDirs: 300000, maxMs: 120000, maxRepos: 5000 };
+export const MAX_SCAN_DEPTH_ALL = 8;
 export const MAX_SCAN_ROOTS = 8;
 export const MAX_SCAN_ERRORS = 20;
 
@@ -54,6 +57,23 @@ const SYSTEM_DIR_NAMES_WIN: ReadonlySet<string> = new Set([
 
 const DARWIN_SYSTEM_DIRS = ['/System', '/Library', '/Applications', '/Volumes', '/private', '/usr', '/bin', '/sbin', '/etc', '/var'];
 const LINUX_SYSTEM_DIRS = ['/proc', '/sys', '/dev', '/run', '/snap', '/usr', '/bin', '/sbin', '/etc', '/lib', '/boot', '/root'];
+
+/**
+ * 枚举本机所有可扫描的磁盘根（全盘扫描专用，不走 validateScanRoot 的“拒绝盘符根”规则）。
+ * Windows：C:..Z: 中存在且可读的盘符；类 Unix：['/']。纯 fs，不调用子进程。
+ */
+export function listMachineRoots(): string[] {
+  if (process.platform !== 'win32') return ['/'];
+  const roots: string[] = [];
+  for (let code = 67; code <= 90; code++) {
+    const root = `${String.fromCharCode(code)}:\\`;
+    try {
+      const st = fs.statSync(root);
+      if (st.isDirectory()) roots.push(root);
+    } catch { /* 盘符不存在或无权限 */ }
+  }
+  return roots;
+}
 
 function normForCompare(p: string): string {
   const resolved = path.resolve(p);
@@ -298,6 +318,8 @@ export interface ScanRunOptions {
   /** quick 模式下“根为 home 且本身是仓库时仍下探”的判定基准；默认 os.homedir()。 */
   homeDir?: string;
   limits?: Partial<ScanLimits>;
+  /** 深度上限覆盖（默认 MAX_SCAN_DEPTH）；全盘扫描可放宽到 MAX_SCAN_DEPTH_ALL。 */
+  maxDepthLimit?: number;
   signal: AbortSignal;
   now?: () => number;
   onUpdate?: (p: { repos: ScannedRepo[]; visitedDirs: number; skipped: number }) => void;
@@ -354,7 +376,8 @@ export class LocalRepoScanner {
     } else {
       requestedDepth = SCAN_DEPTH[mode];
     }
-    const maxDepth = Math.max(0, Math.min(MAX_SCAN_DEPTH, requestedDepth));
+    const depthLimit = Math.max(MAX_SCAN_DEPTH, Math.min(MAX_SCAN_DEPTH_ALL, opts.maxDepthLimit ?? MAX_SCAN_DEPTH));
+    const maxDepth = Math.max(0, Math.min(depthLimit, requestedDepth));
     const home = path.resolve(opts.homeDir ?? os.homedir());
     const rootPaths = (Array.isArray(opts.roots) ? opts.roots : [])
       .filter((r): r is string => typeof r === 'string' && r.trim() !== '')

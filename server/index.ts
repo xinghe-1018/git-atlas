@@ -7,6 +7,7 @@ import { HttpError } from './errors.ts';
 import { registerCoreRoutes } from './routes/core.ts';
 import { registerOpsRoutes } from './routes/ops.ts';
 import { registerRepoRoutes } from './routes/repos.ts';
+import { registerGithubRoutes } from './routes/github.ts';
 import { registerSaveRoutes } from './routes/save.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +53,7 @@ app.get('/api/health', (_req, res) => {
 
 registerCoreRoutes(app);
 registerRepoRoutes(app);
+registerGithubRoutes(app);
 registerSaveRoutes(app);
 registerOpsRoutes(app);
 

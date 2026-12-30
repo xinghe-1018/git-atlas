@@ -23,13 +23,22 @@
 - `GET /api/fs/list?path=` → `FsListResult`（目录浏览器；默认用户主目录；不显示隐藏目录；每个子目录带 isRepo）
 
 ### 本地仓库目录与发现
-- `GET /api/repos/catalog?refresh=0|1` → `RepoCatalogView { entries: CatalogEntry[], scanRoots: string[], scannedAt: string | null, truncated: boolean, errors: ScanError[] }`（最近 + 固定 + 扫描发现的合并视图；条目含 `kind: worktree|bare|other|missing`、`openable`、`pinned`、`lastOpened`、`sources`；`refresh=1` 重读磁盘存在性/元数据，不重新扫描）
+- `GET /api/repos/catalog?refresh=0|1` → `RepoCatalogView { entries: CatalogEntry[], scanRoots: string[], scannedAt: string | null, scanScope?: "roots"|"all"|null, truncated: boolean, errors: ScanError[] }`（最近 + 固定 + 扫描发现的合并视图；条目含 `kind: worktree|bare|other|missing`、`openable`、`pinned`、`lastOpened`、`sources`；`refresh=1` 重读磁盘存在性/元数据，不重新扫描）
 - `POST /api/repos/pin { path }` → `PinResult { ok: true, entry: CatalogEntry }`
 - `POST /api/repos/unpin { path }` → `UnpinResult { ok: true, entry: CatalogEntry | null }`
-- `POST /api/repos/scan { roots?, depth?, mode?: "quick"|"full", waitMs? }` → `ScanState`（默认扫描记录过的根目录；`waitMs` 内同步等待，超时返回 `status: "running"` 的 scanId，后续用 GET 轮询）
-- `GET /api/repos/scan/:scanId` → `ScanState { scanId, status: "running"|"done"|"cancelled", roots, repos: ScannedRepo[], visitedDirs, skipped, complete, truncated, stoppedBy?, errors, elapsedMs, scannedAt, added, reused? }`
+- `POST /api/repos/scan { roots?, depth?, mode?: "quick"|"full", scope?: "roots"|"all", waitMs? }` → `ScanState`（默认 `scope: "roots"` 扫描记录过的根目录；`scope: "all"` 扫描本机所有磁盘根，固定 `mode: "full"`、预算 300000 目录 / 120s / 5000 仓库、深度上限 8，且不能同时指定 `roots`；`waitMs` 内同步等待，超时返回 `status: "running"` 的 scanId，后续用 GET 轮询。`scope: "all"` 成功完成后整体替换 discovered，普通 roots 扫描只替换该根下的 discovered）
+- `GET /api/repos/scan/:scanId` → `ScanState { scanId, status: "running"|"done"|"cancelled", scope?, roots, repos: ScannedRepo[], visitedDirs, skipped, complete, truncated, stoppedBy?, errors, elapsedMs, scannedAt, added, reused? }`（扫描进行中 `repos` 会随轮询增长，前端据此逐行显示新发现的仓库）
 - `DELETE /api/repos/scan/:scanId` → `ScanState`（取消进行中的扫描；已结束的扫描原样返回）
 - `POST /api/repos/scan-roots/remove { root }` → `ScanRootsResult { ok: true, scanRoots: string[] }`（只移除扫描位置，不删除仓库记录）
+
+### GitHub 登录与导入
+- `GET /api/github/status` → `GithubStatus { authenticated: boolean, user: GithubUser | null }`（`GithubUser { login, name, avatarUrl, htmlUrl }`；任何响应都不含令牌）
+- `POST /api/github/login { token }` → `GithubStatus`（先向 `https://api.github.com/user` 校验令牌；成功写入状态目录 `credentials.json`。令牌为空或格式错误 400 `BAD_REQUEST`，GitHub 返回 401 → 401 `GITHUB_AUTH`，网络失败 502 `GITHUB_UNREACHABLE`）
+- `POST /api/github/logout` → `GithubStatus`（删除本机保存的令牌；之后网络操作不再注入 GitHub 认证）
+- `GET /api/github/repos?query=&page=` → `GithubReposResult { repos: GithubRepo[], page, hasMore, total? }`（未登录 401 `GITHUB_LOGIN_REQUIRED`；无 `query` 列 `/user/repos`（按更新时间倒序，每页 100）；有 `query` 走 `/search/repositories` 并限定 `user:<login>`，每页 50）
+- `POST /api/github/import { fullName, path?, branch? }` → `{ repo: RepoInfo, status: WorktreeStatus }`（`fullName` 必须为 `owner/repo`；默认克隆到 `~/GitAtlas/<repo>`，重名自动加 `-2` 等序号；`path` 已存在且非空 → 400；克隆失败清理本次新建的空目录，返回 422 `GITHUB_IMPORT_FAILED`，错误中不含令牌；成功后记入最近并返回打开结果）
+- 认证注入：登录后所有网络类 Git 操作（clone / fetch / pull / push / 标签 / 子模块）通过 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0` 注入 `http.https://github.com/.extraheader`，只对 `https://github.com/` 生效，不写入仓库 `.git/config`、远程 URL 或操作日志；`GIT_TERMINAL_PROMPT=0` 禁止交互提示。
+- **仅用于本地联调**（测试通过后门，不是面向用户的配置）：`GIT_ATLAS_GITHUB_API` 覆盖 API 基地址（默认 `https://api.github.com`），`GIT_ATLAS_GITHUB_CLONE_BASE` 覆盖克隆 URL 前缀（默认 `https://github.com`，克隆地址为 `<base>/<owner>/<repo>.git`）。
 
 ## 仓库信息
 - `GET /api/repo/info?repo=` → `RepoInfo`（branch/detached/headSha/upstream/ahead/behind/operation/bisectActive/remotes/user/stashCount/branchCount/tagCount/lastCommit）

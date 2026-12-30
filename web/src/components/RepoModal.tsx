@@ -6,6 +6,7 @@ import type { RepoInfo, FsListResult, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import { Modal } from './Modal';
 import { Spinner } from './ui';
+import { RepoCatalogPanel } from './RepoCatalogPanel';
 
 export type RepoModalMode = 'open' | 'init' | 'clone';
 
@@ -101,8 +102,9 @@ export function RepoModal({ mode: initialMode, onClose, onDone }: {
 
       {mode === 'open' && (
         <div className="view-stack" style={{ gap: 12 }}>
+          <RepoCatalogPanel onOpened={(repo, status) => onDone(repo, status)} />
           <div className="field">
-            <label htmlFor="repo-path">仓库路径（输入绝对路径，或在下方目录树中逐级进入）</label>
+            <label htmlFor="repo-path">仓库路径</label>
             <div className="row" style={{ gap: 6 }}>
               <input id="repo-path" className="input input--sm mono" style={{ flex: 1 }} value={dirInput} onChange={(e) => setDirInput(e.target.value)} placeholder="例如 D:\\my-repo"
                 onKeyDown={(e) => { if (e.key === 'Enter') void browse(dirInput.trim() || undefined); }} onFocus={(e) => e.currentTarget.select()} disabled={busy} autoFocus />
@@ -144,10 +146,6 @@ export function RepoModal({ mode: initialMode, onClose, onDone }: {
           <div className="field" style={{ maxWidth: 320 }}>
             <label htmlFor="clone-branch">指定分支（可选）</label>
             <input id="clone-branch" className="input input--sm mono" value={cloneBranch} onChange={(e) => setCloneBranch(e.target.value)} placeholder="留空则使用远程默认分支" disabled={busy} />
-          </div>
-          <div className="info-box">
-            <AlertTriangle size={14} />
-            <div>git clone 可能需要网络与认证。使用 HTTPS 时可能需要本机已配置凭据管理器或访问令牌；使用 SSH 时需要已配置密钥。克隆大仓库可能需要一些时间，请耐心等待弹窗完成。</div>
           </div>
         </div>
       )}

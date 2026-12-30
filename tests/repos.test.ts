@@ -608,6 +608,55 @@ test('discovery: retention keeps last 5 terminal jobs within 10 minutes', async 
   assert.throws(() => svc.get(ids[5]), (err: any) => err.status === 404 && err.code === 'SCAN_NOT_FOUND', '终态 10 分钟后过期');
 });
 
+test('discovery: scope=all scans every machine root with wide budgets and replaces discovered', async () => {
+  const state = mkState('disc-all');
+  const reg = new RepoRegistry(state);
+  const cat = new RepoCatalog(reg);
+  const oldRoot = mkDir('all-old-root');
+  const oldRepo = mkFakeWorktree('all-old-repo');
+  reg.upsertDiscovered([{ path: oldRepo, name: 'old-repo', kind: 'worktree', mtimeMs: 1, discoveredAt: 1, scanRoot: oldRoot }]);
+  const driveA = mkDir('all-drive-a');
+  const driveB = mkDir('all-drive-b');
+  const repoA = path.join(driveA, 'proj-a');
+  fs.mkdirSync(path.join(repoA, '.git'), { recursive: true });
+  const repoB = mkFakeWorktree('proj-b');
+  let seen: any = null;
+  const scanner = {
+    scan: async (opts: any) => {
+      seen = opts;
+      return scanResult({ repos: [
+        { path: repoA, name: 'proj-a', root: driveA, mtimeMs: 1, kind: 'worktree' },
+        { path: repoB, name: 'proj-b', root: driveB, mtimeMs: 1, kind: 'worktree' },
+      ] });
+    },
+  };
+  const svc = new RepoDiscoveryService({ catalog: cat, scanner, machineRoots: () => [driveA, driveB] });
+  const s = await svc.start({ scope: 'all', waitMs: 1000 });
+  assert.equal(s.status, 'done');
+  assert.equal(s.scope, 'all');
+  assert.equal(seen.mode, 'full');
+  assert.equal(seen.depth, 8);
+  assert.deepEqual(seen.roots, [normPath(driveA), normPath(driveB)]);
+  assert.deepEqual(seen.limits, { maxDirs: 300000, maxMs: 120000, maxRepos: 5000 });
+  assert.equal(seen.maxDepthLimit, 8);
+  assert.equal(s.added, 2);
+  const view = cat.view(true);
+  assert.equal(view.scanScope, 'all');
+  assert.ok(view.scannedAt);
+  assert.deepEqual(view.entries.map((e) => e.path).sort(), [normPath(repoA), normPath(repoB)].sort(), '全盘成功扫描整体替换 discovered');
+  assert.equal(reg.listScanRoots().length, 0, '全盘扫描不改写 scanRoots');
+  await assert.rejects(() => svc.start({ scope: 'all', roots: [driveA] }), (err: any) => err.status === 400 && err.code === 'BAD_REQUEST');
+  await assert.rejects(() => svc.start({ scope: 'disk' }), (err: any) => err.status === 400 && err.code === 'BAD_REQUEST');
+  // 普通 roots 扫描仍记录 scope=roots，并只替换该 root 的 discovered（全盘结果中其它盘记录保留）
+  const s2 = await svc.start({ roots: [driveA], depth: 0, waitMs: 1000 });
+  assert.equal(s2.scope, 'roots');
+  assert.equal(cat.view(true).scanScope, 'roots');
+  const paths = cat.view(true).entries.map((e) => e.path);
+  assert.equal(paths.includes(normPath(repoA)), true);
+  assert.equal(paths.includes(normPath(repoB)), true, 'roots 扫描不删除其它 root 的记录');
+  svc.dispose();
+});
+
 // ============ D. Routes integration ============
 
 test('routes: catalog/pin/scan/remove-recent + core preserved, catalog does zero git', async () => {
