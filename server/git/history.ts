@@ -73,7 +73,8 @@ export async function getLog(repo: string, q: LogArgs): Promise<LogResult> {
   if (q.ref && q.ref.trim() && q.ref !== 'all') {
     args.push(safeRef(q.ref, 'ref'));
   } else {
-    args.push('--all');
+    // --all 会把 refs/stash 及其内部 index/untracked 提交也算进历史；时间线只应出现用户保存的记录。
+    args.push('--exclude=refs/stash', '--all');
   }
   if (q.search && q.search.trim()) {
     args.push('--fixed-strings', '--regexp-ignore-case', `--grep=${q.search.trim()}`);

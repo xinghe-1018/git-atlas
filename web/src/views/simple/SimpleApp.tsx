@@ -5,7 +5,6 @@ import {
   FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Sparkles, Tag, Wrench,
 } from 'lucide-react';
 import { api } from '../../api';
-import { parentPath } from '../../lib/format';
 import type { ViewKey } from '../../view-types';
 import { Menu } from '../../components/Menu';
 import { SmLogo } from './SmLogo';
@@ -13,13 +12,13 @@ import { SmError } from './SmError';
 import { SimpleComposer } from './SimpleComposer';
 import { SimpleTimeline } from './SimpleTimeline';
 import { SimpleConflictPanel } from './SimpleConflictPanel';
-import { SimpleFolderModal } from './SimpleFolderModal';
+import { SimpleBranchPanel } from './SimpleBranchPanel';
 import { SimpleConnectModal } from './SimpleConnectModal';
 import { operationWord, plainError, type PlainError, type SimpleViewProps } from './shared';
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
-export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, onEnterPro }: {
+export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro }: {
   repo: string;
   info: RepoInfo;
   status: WorktreeStatus | null;
@@ -28,8 +27,9 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
   onOpenRepo: (repo: RepoInfo, status?: WorktreeStatus | null) => void;
   onEnterPro: (view?: ViewKey) => void;
 }) {
-  const [switchOpen, setSwitchOpen] = useState(false);
+  const [branchOpen, setBranchOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [draft, setDraft] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<PlainError | null>(null);
@@ -56,6 +56,10 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
     refresh();
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     refreshTimer.current = window.setTimeout(() => setRefreshing(false), 700);
+  }
+
+  function openSwitcher() {
+    window.dispatchEvent(new CustomEvent('gitatlas:open-switcher'));
   }
 
   const conflictCount = status?.counts.conflicted ?? 0;
@@ -144,6 +148,10 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
   }
 
   const op = info.operation;
+  const branchLocked = info.detached || !!op || !info.branch;
+  const branchTitle = branchLocked
+    ? (op ? `${operationWord(op.type)}中，先处理完再切换分支` : '当前不在分支上，不能切换分支')
+    : `分支：${info.branch}，点击切换`;
   let syncLabel: string;
   let syncCls: string;
   let syncIcon: ReactNode;
@@ -200,16 +208,23 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
               className="sm-repo-btn"
               title={info.path}
               aria-label={`切换项目，当前：${info.name}`}
-              onClick={() => setSwitchOpen(true)}
+              onClick={openSwitcher}
             >
               <span className="sm-repo-btn__name">{info.name}</span>
               <ChevronDown size={13} aria-hidden="true" />
             </button>
-            {info.branch && (
-              <span className="sm-branch" title={'分支：' + info.branch}>
+            {(info.branch || info.detached) && (
+              <button
+                type="button"
+                className="sm-branch sm-branch--btn"
+                title={branchTitle}
+                aria-label={info.branch ? `当前分支：${info.branch}，点击切换` : '当前不在分支上'}
+                disabled={branchLocked}
+                onClick={() => setBranchOpen(true)}
+              >
                 <GitBranch size={11} aria-hidden="true" />
-                {info.branch}
-              </span>
+                <span className="sm-branch__name">{info.branch || '未在分支上'}</span>
+              </button>
             )}
           </div>
           <div className="sm-top__right">
@@ -238,8 +253,9 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
               label="更多"
               trigger={<MoreHorizontal size={16} />}
               items={[
-                { label: '打开另一个项目', icon: <FolderOpen size={14} />, onClick: () => setSwitchOpen(true) },
+                { label: '打开另一个项目', icon: <FolderOpen size={14} />, onClick: openSwitcher },
                 'sep',
+                { label: '切换分支', icon: <GitBranch size={14} />, disabled: branchLocked, onClick: () => setBranchOpen(true) },
                 { label: '分支和版本', icon: <GitBranch size={14} />, onClick: () => onEnterPro('branches') },
                 { label: '标签', icon: <Tag size={14} />, onClick: () => onEnterPro('tags') },
                 { label: '暂存箱', icon: <Archive size={14} />, onClick: () => onEnterPro('stash') },
@@ -272,18 +288,23 @@ export function SimpleApp({ repo, info, status, revision, refresh, onOpenRepo, o
           ) : conflictCount > 0 || op ? (
             <SimpleConflictPanel {...viewProps} onNotice={showNotice} />
           ) : (
-            <SimpleComposer {...viewProps} />
+            <SimpleComposer {...viewProps} draft={draft} onDraftChange={setDraft} onNotice={showNotice} />
           )}
 
           <SimpleTimeline repo={repo} revision={revision} />
         </div>
       </main>
 
-      {switchOpen && (
-        <SimpleFolderModal
-          startPath={parentPath(info.path) || info.path}
-          onClose={() => setSwitchOpen(false)}
-          onOpened={(next, nextStatus) => { setSwitchOpen(false); onOpenRepo(next, nextStatus); }}
+      {branchOpen && !info.detached && !info.operation && info.branch && (
+        <SimpleBranchPanel
+          repo={repo}
+          info={info}
+          status={status}
+          draft={draft}
+          onDraftChange={setDraft}
+          refresh={refresh}
+          onNotice={showNotice}
+          onClose={() => setBranchOpen(false)}
         />
       )}
 

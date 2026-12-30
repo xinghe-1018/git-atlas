@@ -4,6 +4,7 @@ import App from './App';
 import './styles.css';
 import './views.css';
 import './simple.css';
+import './quick-switcher.css';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

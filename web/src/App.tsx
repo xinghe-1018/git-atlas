@@ -10,6 +10,7 @@ import { ToastProvider, useToast } from './components/Toast';
 import { ConfirmProvider } from './components/Confirm';
 import { Collapse, Spinner } from './components/ui';
 import { RepoModal } from './components/RepoModal';
+import { QuickSwitcher } from './components/QuickSwitcher';
 import { relTime } from './lib/format';
 import { withViewTransition } from './lib/motion';
 import type { ViewKey } from './view-types';
@@ -66,6 +67,9 @@ function Shell() {
   const [view, setView] = useState<ViewKey>('history');
   const [revision, setRevision] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherOpenRef = useRef(false);
+  switcherOpenRef.current = switcherOpen;
   const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -93,6 +97,40 @@ function Shell() {
     document.documentElement.setAttribute('data-mode', mode);
     try { localStorage.setItem('gitatlas.mode', mode); } catch { /* ignore */ }
   }, [mode]);
+
+  // 全局快捷切换：Ctrl/Cmd+K，或 SimpleApp 顶栏按钮/菜单派发的 window 事件。
+  // 已有真实对话框时不叠加（退出动画的 ghost 带 aria-hidden，不算）。
+  useEffect(() => {
+    const hasOpenDialog = () => Boolean(document.querySelector('.modal-overlay:not([aria-hidden="true"])'));
+    const requestOpen = () => {
+      if (hasOpenDialog()) return;
+      setSwitcherOpen(true);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'k') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (hasOpenDialog()) {
+        // 已打开真实对话框时不叠加；若是切换器自己，重复按快捷键只把焦点放回搜索框。
+        e.preventDefault();
+        if (switcherOpenRef.current) {
+          const input = document.getElementById('qsw-search');
+          if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
+        }
+        return;
+      }
+      e.preventDefault();
+      setSwitcherOpen(true);
+    };
+    const onOpenEvent = () => requestOpen();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('gitatlas:open-switcher', onOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('gitatlas:open-switcher', onOpenEvent);
+    };
+  }, []);
 
   // Boot: health check + restore last repo.
   useEffect(() => {
@@ -237,6 +275,15 @@ function Shell() {
     });
   }, []);
 
+  const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
+
+  // 切换器复用普通打开路径：repo/info/status、gitatlas.repo、视图重置与 simple 整树重挂完全一致。
+  // 从 bootError 屏幕重新连通后成功打开时清掉启动错误，避免关掉弹窗又回到错误页。
+  const openFromSwitcher = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null) => {
+    setBootError(null);
+    openRepo(next, nextStatus);
+  }, [openRepo]);
+
   const enterPro = useCallback((target?: ViewKey) => {
     setDrawerOpen(false);
     setMode('pro');
@@ -295,6 +342,15 @@ function Shell() {
   if (info?.bisectActive) lastBisectRef.current = true;
   const bisectWasActive = lastBisectRef.current && !!info;
 
+  const repoSwitcher = (
+    <QuickSwitcher
+      open={switcherOpen}
+      currentRepo={repo}
+      onClose={closeSwitcher}
+      onOpened={openFromSwitcher}
+    />
+  );
+
   if (booting) {
     return (
       <div className="boot-screen">
@@ -313,31 +369,42 @@ function Shell() {
 
   if (bootError) {
     return (
-      <div className="boot-screen">
-        <div className="boot-logo boot-logo--err"><AlertTriangle size={26} /></div>
-        <div className="boot-title">无法连接 GitAtlas 服务</div>
-        <div className="boot-sub">请确认本地服务已启动（默认 http://127.0.0.1:3210），然后刷新页面。</div>
-        <div className="boot-error">{bootError}</div>
-        <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}><RefreshCw size={14} /> 重新加载</button>
-      </div>
+      <>
+        <div className="boot-screen">
+          <div className="boot-logo boot-logo--err"><AlertTriangle size={26} /></div>
+          <div className="boot-title">无法连接 GitAtlas 服务</div>
+          <div className="boot-sub">请确认本地服务已启动（默认 http://127.0.0.1:3210），然后刷新页面。</div>
+          <div className="boot-error">{bootError}</div>
+          <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}><RefreshCw size={14} /> 重新加载</button>
+        </div>
+        {repoSwitcher}
+      </>
     );
   }
 
   if (mode === 'simple') {
     if (!repo || !info) {
-      return <SimpleWelcome onOpened={openRepo} onEnterPro={() => enterPro('working')} />;
+      return (
+        <>
+          <SimpleWelcome onOpened={openRepo} onEnterPro={() => enterPro('working')} />
+          {repoSwitcher}
+        </>
+      );
     }
     return (
-      <SimpleApp
-        key={repo}
-        repo={repo}
-        info={info}
-        status={status}
-        revision={revision}
-        refresh={refresh}
-        onOpenRepo={openRepo}
-        onEnterPro={enterPro}
-      />
+      <>
+        <SimpleApp
+          key={repo}
+          repo={repo}
+          info={info}
+          status={status}
+          revision={revision}
+          refresh={refresh}
+          onOpenRepo={openRepo}
+          onEnterPro={enterPro}
+        />
+        {repoSwitcher}
+      </>
     );
   }
 
@@ -346,6 +413,7 @@ function Shell() {
   const syncLabel = info && info.upstream ? info.upstream + (info.ahead > 0 ? '↑' + info.ahead : '') + (info.behind > 0 ? '↓' + info.behind : '') : '';
 
   return (
+    <>
     <div className="app">
       <button
         type="button"
@@ -525,6 +593,8 @@ function Shell() {
         <RepoModal mode="open" onClose={() => setModalOpen(false)} onDone={openRepo} />
       )}
     </div>
+    {repoSwitcher}
+    </>
   );
 }
 

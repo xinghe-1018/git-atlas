@@ -2,7 +2,7 @@ import type express from 'express';
 import path from 'node:path';
 import { HttpError, badRequest } from '../errors.ts';
 import {
-  requireRepo, openRepoWithStatus, initRepo, cloneRepo, listRecent, forgetRepo, fsList, requireString, normPath, repoInfo,
+  requireRepo, openRepoWithStatus, initRepo, cloneRepo, fsList, requireString, normPath, repoInfo,
 } from '../git/repo.ts';
 import {
   getWorktreeStatus, getDiff, stagePaths, unstagePaths, discardPaths, stageHunk, commitChanges,
@@ -50,11 +50,7 @@ function repoFromQuery(req: express.Request): Promise<string> {
 }
 
 export function registerCoreRoutes(app: express.Express): void {
-  // ---- repository management ----
-  app.get('/api/repos', (_req, res) => {
-    res.json({ recent: listRecent() });
-  });
-
+  // ---- repository management (catalog/pin/remove-recent live in routes/repos.ts) ----
   app.post('/api/repos/open', async (req, res) => {
     const { repo, status } = await openRepoWithStatus(req.body?.path);
     res.json({ repo, status });
@@ -68,11 +64,6 @@ export function registerCoreRoutes(app: express.Express): void {
   app.post('/api/repos/clone', async (req, res) => {
     const repo = await cloneRepo({ url: req.body?.url, path: req.body?.path, branch: req.body?.branch });
     res.json({ repo, status: await getSnapshot(repo.path) });
-  });
-
-  app.post('/api/repos/remove-recent', async (req, res) => {
-    forgetRepo(requireString(req.body?.path, 'path'));
-    res.json({ ok: true });
   });
 
   app.get('/api/fs/list', async (req, res) => {

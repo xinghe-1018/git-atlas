@@ -1,0 +1,489 @@
+/* GitAtlas · 全局快捷切换器（Ctrl/Cmd+K）
+   与 Atlas Ember token 对齐；仅作用于 .qsw*，不覆盖模态/欢迎页样式。 */
+
+.qsw {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+/* Search / combobox */
+.qsw__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+.qsw__search:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.qsw__search-icon {
+  flex: none;
+  color: var(--muted);
+}
+.qsw__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.qsw__input::placeholder {
+  color: var(--faint);
+}
+.qsw__spinner {
+  flex: none;
+  color: var(--muted);
+}
+.qsw__clear {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.qsw__clear:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.qsw__clear:focus-visible,
+.qsw-btn:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+/* Result count / refresh note */
+.qsw__meta {
+  min-height: 16px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Inline alerts: catalog refresh failure (with stale list) and open failure */
+.qsw__alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 34%, transparent);
+  border-radius: 10px;
+  background: var(--red-soft);
+  color: var(--text);
+}
+.qsw__alert-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--red);
+}
+.qsw__alert-body {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.qsw__alert-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.qsw__alert-msg {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.qsw__alert .qsw-btn {
+  flex: none;
+}
+
+/* Body: skeleton / state blocks / list */
+.qsw__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.qsw__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(46dvh, 340px);
+  margin: 0 -6px;
+  padding: 2px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.qsw__list.is-empty {
+  display: none;
+}
+
+/* Rows / listbox options */
+.qsw-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 48px;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+.qsw-row:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.qsw-row.is-active {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+}
+.qsw-row.is-opening {
+  background: var(--surface-2);
+  border-color: var(--border);
+  cursor: progress;
+}
+.qsw__list.is-busy .qsw-row:not(.is-opening) {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.qsw-row__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.qsw-row.is-pinned .qsw-row__icon {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: var(--accent-soft);
+}
+.qsw-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.qsw-row__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.qsw-row__name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qsw-row__path {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qsw-row__badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.qsw-row__badge--current,
+.qsw-row__badge--pin {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: var(--accent-soft);
+}
+.qsw-row__badge--current {
+  font-weight: 600;
+}
+.qsw-row__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-width: 20px;
+  justify-content: flex-end;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.qsw-row.is-opening .qsw-row__state {
+  color: var(--accent-text);
+}
+.qsw-row__chev {
+  color: var(--faint);
+  opacity: 0;
+  transform: translateX(-2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.qsw-row.is-active .qsw-row__chev,
+.qsw-row:hover .qsw-row__chev {
+  opacity: 1;
+  transform: none;
+}
+
+/* Loading skeleton */
+.qsw-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+}
+.qsw-skeleton__row {
+  height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 0%,
+    color-mix(in srgb, var(--surface-2) 55%, var(--surface)) 50%,
+    var(--surface-2) 100%
+  );
+  background-size: 200% 100%;
+  animation: qsw-shimmer 1.2s linear infinite;
+}
+
+/* Empty / no-match / hard-error states */
+.qsw-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 26px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  color: var(--muted);
+  text-align: center;
+}
+.qsw-state__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 2px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.qsw-state__title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.qsw-state__text {
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.qsw-state .qsw-btn {
+  margin-top: 4px;
+}
+.qsw-state--error .qsw-state__icon {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+/* Buttons */
+.qsw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.qsw-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.qsw-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.qsw-btn--primary {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.qsw-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+/* Error details disclosure */
+.qsw-details {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.qsw-details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.qsw-details summary:hover {
+  color: var(--text-2);
+}
+.qsw-details pre {
+  max-height: 110px;
+  margin: 5px 0 0;
+  padding: 7px 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--code-bg, var(--bg));
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Footer keyboard hints */
+.qsw-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  width: 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+.qsw-foot__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.qsw-foot__group--end {
+  margin-left: auto;
+}
+.qsw-foot kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+/* Spinner */
+.qsw-spin {
+  animation: qsw-rotate 0.8s linear infinite;
+}
+
+@keyframes qsw-rotate {
+  to { transform: rotate(360deg); }
+}
+@keyframes qsw-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* Narrow / touch layouts */
+@media (max-width: 640px) {
+  .qsw__list {
+    max-height: min(42dvh, 300px);
+  }
+  .qsw-row {
+    min-height: 52px;
+    padding: 9px 8px;
+  }
+  .qsw-row__chev {
+    display: none;
+  }
+  .qsw__input {
+    font-size: 16px; /* avoids iOS focus zoom */
+  }
+  .qsw__alert {
+    flex-wrap: wrap;
+  }
+  .qsw__alert .qsw-btn {
+    margin-left: 24px;
+  }
+  .qsw-foot__group--end {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qsw-skeleton__row,
+  .qsw-spin {
+    animation: none;
+  }
+  .qsw__search,
+  .qsw-row,
+  .qsw-row__chev,
+  .qsw-btn,
+  .qsw__clear {
+    transition: none;
+  }
+}

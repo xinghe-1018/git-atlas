@@ -20,9 +20,69 @@ export interface PlainError {
 export function plainError(err: unknown, fallback: string): PlainError {
   // 匹配要连 detail 一起看：push 被拒绝等关键行常常在 git 输出的后几行，
   // errorText 只拼了第一行，单独用它会退化成兜底文案。
-  const raw = ((errorText(err) || '') + ' ' + (err instanceof ApiError ? err.detail || '' : '')).trim();
+  const rawParts: string[] = [];
+  if (err instanceof ApiError) {
+    rawParts.push(errorText(err) || '', err.detail || '');
+  } else if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    for (const key of ['message', 'detail', 'output', 'error'] as const) {
+      const value = rec[key];
+      if (typeof value === 'string' && value) rawParts.push(value);
+    }
+  } else {
+    rawParts.push(errorText(err) || '');
+  }
+  const raw = rawParts.filter(Boolean).join(' ').trim();
+  const rec = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const code = typeof rec?.code === 'string' ? rec.code : undefined;
+  const step = typeof rec?.step === 'string' ? rec.step : undefined;
+  const staged = typeof rec?.staged === 'boolean' ? rec.staged : undefined;
+  const reason = typeof rec?.reason === 'string' ? rec.reason : undefined;
+  const skipped = typeof rec?.skipped === 'string' ? rec.skipped : undefined;
   let title = fallback;
-  if (/rejected|non-fast-forward|fetch first|behind/i.test(raw)) {
+  if (code === 'IDENTITY_MISSING') {
+    title = '还没有设置名字和邮箱，请到专业模式里设置。';
+  } else if (code === 'UNDO_NOT_SAVE') {
+    title = '只能撤销最近一次由这里完成的保存。';
+  } else if (code === 'HEAD_MOVED') {
+    title = '保存之后又有新的变化，不能撤销这次保存。';
+  } else if (code === 'UNDO_ROOT_COMMIT') {
+    title = '第一次保存不能撤销。';
+  } else if (code === 'UNDO_MERGE_COMMIT') {
+    title = '合并产生的保存不能撤销。';
+  } else if (code === 'UNDO_PUSHED') {
+    title = '这次保存已经上传到网上了，不能撤销。';
+  } else if (code === 'DETACHED_HEAD') {
+    title = '当前不在分支上，不能完成这个操作。';
+  } else if (code === 'OPERATION_IN_PROGRESS') {
+    title = '还有没完成的操作，请先处理完。';
+  } else if (code === 'REPO_CONFLICTED') {
+    title = '还有冲突没解决，请先处理。';
+  } else if (code === 'REPO_BUSY') {
+    title = '项目正忙，请稍后再试。';
+  } else if (code === 'REPO_NOT_OPEN') {
+    title = '这个项目还没打开，请重新打开。';
+  } else if (code === 'GIT_FAILED' && (step === 'commit' || staged === true)) {
+    if (reason === 'hook') title = '保存被项目的检查拦住了，改动已经暂存，请处理后再试。';
+    else if (reason === 'signing') title = '签名没有成功，改动已经暂存，请检查设置后再试。';
+    else title = '改动已经暂存，但还没有保存成功，请再试一次。';
+  } else if (code === 'GIT_FAILED' && step === 'stage') {
+    title = '没能整理这些修改，请再试一次。';
+  } else if (code === 'PUSH_REJECTED') {
+    title = '网上有更新的内容，先下载再上传。';
+  } else if (code === 'PUSH_AUTH_FAILED') {
+    title = '登录失败，请检查账号或权限。';
+  } else if (code === 'PUSH_NETWORK') {
+    title = '连不上网络，请检查后再试。';
+  } else if (skipped === 'NO_REMOTE') {
+    title = '还没有连接到网上。';
+  } else if (skipped === 'NO_BRANCH' || skipped === 'DETACHED_HEAD') {
+    title = '当前不在分支上，不能上传。';
+  } else if (skipped === 'BEHIND') {
+    title = '网上有更新的内容，先下载再上传。';
+  } else if (skipped === 'AMBIGUOUS_REMOTE') {
+    title = '有多个网上保存位置，请到专业模式里选择。';
+  } else if (/rejected|non-fast-forward|fetch first|behind/i.test(raw)) {
     title = '网上有更新的内容，先下载再上传。';
   } else if (/could not resolve host|unable to access|failed to connect|timed out|network is unreachable|connection refused|Failed to fetch/i.test(raw)) {
     title = '连不上网络，请检查后再试。';
@@ -38,10 +98,23 @@ export function plainError(err: unknown, fallback: string): PlainError {
     title = '还没有设置名字和邮箱，请到专业模式里设置。';
   } else if (/no upstream|has no upstream|no tracking/i.test(raw)) {
     title = '还没有连接到网上。';
-  } else if (/already exists|could not read from remote repository/i.test(raw)) {
+  } else if (/already exists/i.test(raw)) {
+    title = /branch|分支/i.test(raw) ? '已经有同名的分支了，换个名字试试。' : '已经有一个同名项目或文件了。';
+  } else if (/not a valid branch name|invalid branch name/i.test(raw)) {
+    title = '分支名称不合用，请换一个。';
+  } else if (/could not read from remote repository/i.test(raw)) {
     title = '找不到网上的项目，或还没有连接好。';
   }
-  const full = err instanceof ApiError && err.detail ? err.detail : raw;
+  let full = raw;
+  if (err instanceof ApiError && err.detail) {
+    full = err.detail;
+  } else if (rec && !(err instanceof Error)) {
+    const parts = (['detail', 'output'] as const)
+      .map((key) => rec[key])
+      .filter((value): value is string => typeof value === 'string' && value.length > 0);
+    if (parts.length > 0) full = parts.join('\n');
+    else if (typeof rec.message === 'string') full = rec.message;
+  }
   return { title, detail: full && full !== title ? full : undefined };
 }
 

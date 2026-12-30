@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from './errors.ts';
 import { registerCoreRoutes } from './routes/core.ts';
 import { registerOpsRoutes } from './routes/ops.ts';
+import { registerRepoRoutes } from './routes/repos.ts';
+import { registerSaveRoutes } from './routes/save.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -49,6 +51,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 registerCoreRoutes(app);
+registerRepoRoutes(app);
+registerSaveRoutes(app);
 registerOpsRoutes(app);
 
 app.use('/api', (_req, res) => {
@@ -70,7 +74,8 @@ if (fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.message, code: err.code, detail: err.detail, command: err.command });
+    const { name: _name, message: _message, stack: _stack, status: _status, ...extra } = err as unknown as Record<string, unknown>;
+    res.status(err.status).json({ ...extra, error: err.message });
     return;
   }
   if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.parse.failed') {

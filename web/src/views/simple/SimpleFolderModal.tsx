@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, CheckCircle2, Folder, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
 import type { FsListResult, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api } from '../../api';
@@ -18,22 +18,27 @@ export function SimpleFolderModal({ startPath, onClose, onOpened }: {
   const [error, setError] = useState<PlainError | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPath, setManualPath] = useState('');
+  const browseSeq = useRef(0);
 
   const browse = useCallback(async (dir?: string) => {
+    const seq = ++browseSeq.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.fsList(dir);
+      if (seq !== browseSeq.current) return;
       setFs(res);
     } catch (e) {
+      if (seq !== browseSeq.current) return;
       setError(plainError(e, '这个文件夹没有读出来，请换一个试试。'));
     } finally {
-      setLoading(false);
+      if (seq === browseSeq.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void browse(startPath || undefined);
+    return () => { browseSeq.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

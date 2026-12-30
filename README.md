@@ -10,7 +10,8 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 
 | 模块 | 能力 |
 | --- | --- |
-| 仓库管理 | 打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；记住最近打开的仓库；每 12 秒自动刷新状态，也可手动刷新 |
+| 极简模式（默认） | 紧凑的单屏工作台：顶栏只有项目 / 分支 / 同步 / 刷新 / 更多，主区是状态、单行保存与版本时间线；内联展开文件与逐文件 diff；支持保存并上传、撤销这次保存、一键下载 / 上传、dirty 时切换分支的三选一、冲突三选一处理。可在「更多」进入专业模式，随时返回 |
+| 仓库管理 | 本机仓库目录：最近打开 + 固定 + 自动扫描发现（默认目录、可过滤、可取消）合并在一个列表里；`Ctrl+K` 快速切换项目；打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；每 12 秒自动刷新状态，也可手动刷新 |
 | 工作台 | 冲突 / 已暂存 / 更改 / 未跟踪分组；单文件暂存 / 取消暂存 / 丢弃；**逐 hunk 暂存与取消暂存**；提交（支持 `--amend`、`--signoff`、`--allow-empty`、`--no-verify`，`Ctrl+Enter` 提交）；未跟踪文件清理；diff 预览 |
 | 提交历史 | 可视化提交图（多泳道、合并环、HEAD / 分支 / 远程 / 标签引用徽章）；按消息、作者、路径、引用筛选；提交详情与文件 diff；**行级追溯（Blame）**；从任意提交新建分支 / 打标签 / cherry-pick / revert / reset（soft / mixed / hard） |
 | 分支 | 本地 / 远程分支列表；新建并检出、检出、重命名、删除（强制删除确认）；合并（`--no-ff`、`--squash`、自定义提交信息）；变基到指定分支 |
@@ -46,7 +47,19 @@ pnpm dev
 
 可用环境变量：`PORT`（默认 `3210`）、`HOST`（默认 `127.0.0.1`，只监听本机回环）。
 
-首次打开会进入欢迎页：输入仓库路径，或在目录树中进入 Git 仓库后点击「打开仓库」；也可以当场 `git init` 新仓库或 `git clone` 远程仓库。仓库路径会保存在浏览器 `localStorage`，下次打开自动恢复。
+首次打开默认进入**极简模式**（模式记在 `localStorage` 的 `gitatlas.mode`，未设置时即极简）：欢迎页列出最近打开与本机扫描到的项目，可以直接打开，也可以当场新建项目或从网上下载。仓库路径保存在浏览器 `localStorage`，下次打开自动恢复。任何页面按 `Ctrl+K`（macOS 为 `Cmd+K`）可快速搜索并切换本机项目。
+
+## 极简模式（默认）
+
+极简模式把日常 Git 流程压缩到一个屏幕里，不需要理解暂存区、分支模型或提交图：
+
+- **顶栏**：项目（切换 / 新建 / 打开）、分支（切换 / 新建；有未保存修改时提供「先保存再切换 / 暂存改动再切换 / 取消」）、同步（已同步时点击即检查远端；显示「上传 N 次」或「下载 N 次」时点击执行 push / pull）、刷新、更多。
+- **主区**：顶部状态行（有改动 / 已保存 / 没有未保存的修改）；有改动时显示文件列表和单行提交说明，**保存**（Enter）只提交到本地，**保存并上传**一次完成提交与推送；推送被拒时保留本地提交并自动检查远端，顶栏切到「下载 N 次」。保存后可直接**撤销这次保存**（改动回到未保存）；历史记录行内展开查看提交信息、文件列表与逐文件 diff；一次只加载 20 条，可继续加载更早版本。
+- **更多**：打开另一个项目、切换分支、分支和版本、标签、暂存箱、逐文件改动、冲突处理、高级工具、操作记录，以及进入**专业模式**（完整的 Git 功能界面，侧栏底部可返回极简模式）。
+
+极简模式的设计取向参考了 Lazygit / Magit 的单屏多面板、Gitless 的「保存 / 发布」去暂存概念、Google Docs 版本历史与 Time Machine 的「时间线 + 就地预览」，以及 Things 3 的「一屏一个主要动作」。代价是合并提交本身不展示 diff（沿用 `git show --first-parent` 语义，文件列表显示相对第一父提交的改动），复杂的重写历史、逐 hunk 暂存、交互式变基等仍留在专业模式。
+
+架构取舍：极简模式的「保存」走后端 `POST /api/worktree/save` 的单请求管线（一次 git 锁内完成暂存 → 提交 → 可选推送），撤销走 `POST /api/worktree/undo-save`（只允许撤销最近一次非合并保存且保留工作区改动）；其余检查、切换分支、冲突解决复用现有 API。
 
 ## 截图
 
@@ -94,23 +107,32 @@ git-atlas/
 │  │  ├─ repo.ts           # 仓库识别、info、init、clone、recent
 │  │  ├─ history.ts        # log、commit 详情、blame、file history 等
 │  │  ├─ worktree.ts       # 工作区状态、diff、暂存/提交/丢弃、clean
-│  │  └─ ops.ts            # 分支、远程、标签、储藏、冲突、变基、bisect、reflog…
+│  │  ├─ ops.ts            # 分支、远程、标签、储藏、冲突、变基、bisect、reflog…
+│  │  ├─ save-pipeline.ts  # 原子保存 / 撤销保存 / 保存并推送
+│  │  ├─ catalog.ts        # 本机仓库目录（最近 / 固定 / 发现）、固定与扫描位置
+│  │  ├─ scanner.ts        # 有界目录扫描（quick / full、排除规则、取消、缓存）
+│  │  └─ discovery-service.ts # 扫描任务生命周期、进度与取消
 │  ├─ routes/core.ts       # /api/repos /worktree /history /branches /tags…
-│  └─ routes/ops.ts        # /api/ops /remotes /tags /stash /conflicts /advanced…
+│  ├─ routes/ops.ts        # /api/ops /remotes /tags /stash /conflicts /advanced…
+│  ├─ routes/repos.ts      # /api/repos/catalog /pin /unpin /scan…
+│  └─ routes/save.ts       # /api/worktree/save /undo-save
 ├─ shared/types.ts         # 前后端共享的请求 / 响应类型契约
 ├─ web/                    # React 19 + Vite 7 前端
 │  ├─ index.html
 │  └─ src/
 │     ├─ App.tsx           # 应用外壳：仓库切换、导航、轮询、主题、操作横幅
 │     ├─ api.ts            # 类型化 API 客户端
-│     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal…
-│     ├─ views/            # 工作台 / 历史 / 分支 / 远程 / 标签 / 储藏 / 冲突 / 工具 / 日志 / 欢迎页
+│     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal、QuickSwitcher、RepoCatalogPanel…
+│     ├─ views/            # 专业模式各视图 + simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / 弹窗）
 │     ├─ lib/              # 提交图布局算法、格式化工具
 │     ├─ styles.css        # 设计令牌、布局、通用组件样式
-│     └─ views.css         # 各视图专有样式
-├─ tests/                  # node:test 测试：core / ops / graph
+│     ├─ views.css         # 各视图专有样式
+│     ├─ simple.css        # 极简工作台（紧凑单屏）样式
+│     └─ catalog.css / quick-switcher.css # 仓库目录面板与快速切换样式
+├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save
 ├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标
-└─ docs/                   # API 参考、体验升级大纲、基准基线与原始数据
+├─ scripts/acceptance/     # 端到端验收脚本（真实 HTTP + 临时仓库，67 项检查）
+└─ docs/                   # API 参考、体验升级大纲、调研文档（docs/research）、基准基线与原始数据
 ```
 
 ## 设计与安全边界
@@ -132,8 +154,18 @@ pnpm test
 - `tests/core.test.ts`：仓库识别 / init / clone、日志与提交详情、工作区状态与 diff、hunk 暂存、提交、search、branches 等核心路径。
 - `tests/ops.test.ts`：分支合并 / 变基 / 删除 / 重命名、标签、储藏、冲突解决与 continue / abort、交互式变基、worktree、bisect、远程（本地裸仓库作远端）、clean、reflog、子模块列表、HTTP 路由校验。
 - `tests/graph.test.ts`：提交图泳道布局（线性历史、合并分配泳道、并行分支不共道）。
+- `tests/scanner.test.ts`：有界目录扫描（深度、排除规则、符号链接/junction 防环、取消、缓存复用、错误汇总）。
+- `tests/repos.test.ts`：仓库目录（最近/固定/发现合并、pin/unpin、forget、扫描位置、缺失路径与裸仓库识别）。
+- `tests/save.test.ts`：原子保存管线（自动/手写说明、无改动、未跟踪文件、保存并推送、部分失败、撤销保存的各种拒绝条件与 HEAD 移动）。
 
-完整跑完约需 1.5 分钟（ops 测试会真实执行多次克隆、推送和 rebase）。
+完整跑完约需 2–3 分钟（ops / save 测试会真实执行多次克隆、推送、合并与 rebase）。仓库目录与扫描相关测试使用临时 `GIT_ATLAS_HOME`，不会污染真实的最近列表。
+
+后端端到端验收（独立进程，在空闲端口临时起服务、用临时 `GIT_ATLAS_HOME`，不会碰 3210 或真实的 `~/.git-atlas`）：
+
+```bash
+node scripts/acceptance/run.mjs    # 67 项：启动与目录、扫描发现、pin/固定/移除、保存与撤销、失败保护、保存并推送、并发锁
+# 只跑某组：ACCEPT_ONLY=SCAN-,SAVE- node scripts/acceptance/run.mjs；保留临时夹具加 --keep
+```
 
 ## 基准与体验升级
 

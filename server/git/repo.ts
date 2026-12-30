@@ -4,50 +4,49 @@ import os from 'node:os';
 import path from 'node:path';
 import { git, runGit } from './exec.ts';
 import { HttpError, badRequest } from '../errors.ts';
-import type { FsListResult, RecentRepo, RepoInfo, WorktreeStatus } from '../../shared/types.ts';
+import type { FsListResult, RepoInfo, WorktreeStatus } from '../../shared/types.ts';
 import { normPath, samePath, isDir, pathExists, resolveRepoPaths, detectOperation } from './repo-paths.ts';
 import { getSnapshot, freshSnapshot } from './session.ts';
-
-const STATE_DIR = process.env.GIT_ATLAS_HOME || path.join(os.homedir(), '.git-atlas');
-const REGISTRY_FILE = path.join(STATE_DIR, 'repos.json');
+import { RepoRegistry } from './repo-registry.ts';
+import { RepoCatalog } from './catalog.ts';
 
 export { normPath, samePath, isDir, pathExists, detectOperation };
 
-function readRegistry(): RecentRepo[] {
-  try {
-    const raw = fs.readFileSync(REGISTRY_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed as RecentRepo[];
-  } catch { /* ignore */ }
-  return [];
+/** 状态目录每次调用时读取 env（懒解析），测试与运行时切换 GIT_ATLAS_HOME 立即生效。 */
+export function stateDir(): string {
+  return process.env.GIT_ATLAS_HOME || path.join(os.homedir(), '.git-atlas');
 }
 
-function writeRegistry(list: RecentRepo[]): void {
-  try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    fs.writeFileSync(REGISTRY_FILE, JSON.stringify(list.slice(0, 50), null, 2), 'utf8');
-  } catch { /* ignore */ }
+let defaultCatalog: { dir: string; catalog: RepoCatalog } | null = null;
+
+/** 进程默认目录实例（按 stateDir 缓存；env 变化时重建）。 */
+export function getDefaultCatalog(): RepoCatalog {
+  const dir = stateDir();
+  if (!defaultCatalog || defaultCatalog.dir !== dir) {
+    defaultCatalog = { dir, catalog: new RepoCatalog(new RepoRegistry(dir)) };
+  }
+  return defaultCatalog.catalog;
 }
 
-export function listRecent(): RecentRepo[] {
-  return readRegistry()
-    .map((r) => ({ ...r, exists: isDir(r.path) }))
-    .sort((a, b) => b.lastOpened - a.lastOpened);
+/** 进程默认注册表（每次按当前 stateDir 新建；无缓存，写操作同步读盘）。 */
+export function getDefaultRegistry(): RepoRegistry {
+  return new RepoRegistry(stateDir());
+}
+
+export function listRecent() {
+  return getDefaultCatalog().recent();
 }
 
 export function rememberRepo(repoPath: string): void {
-  const p = normPath(repoPath);
-  const list = readRegistry().filter((r) => !samePath(r.path, p));
-  list.unshift({ path: p, name: path.basename(p), lastOpened: Date.now() });
-  writeRegistry(list);
+  getDefaultCatalog().remember(repoPath);
 }
 
+/** 删除 recent + pin；discovered 保留。 */
 export function forgetRepo(repoPath: string): void {
-  const p = normPath(repoPath);
-  writeRegistry(readRegistry().filter((r) => !samePath(r.path, p)));
+  getDefaultCatalog().forget(repoPath);
 }
 
-/** 校验并返回仓库根目录（绝对路径）。只允许已登记的仓库；纯文件系统校验，不启动 git。 */
+/** 校验并返回仓库根目录（绝对路径）。只允许已登记的仓库（recents ∪ pins ∪ discovered 精确 top 路径）；纯文件系统校验，不启动 git。 */
 export async function requireRepo(repoPath: unknown): Promise<string> {
   if (typeof repoPath !== 'string' || repoPath.trim() === '') {
     throw badRequest('缺少 repo 参数（仓库路径）');
@@ -56,7 +55,7 @@ export async function requireRepo(repoPath: unknown): Promise<string> {
   if (!isDir(p)) {
     throw badRequest(`仓库目录不存在：${p}`);
   }
-  const registered = readRegistry().some((r) => samePath(r.path, p));
+  const registered = getDefaultCatalog().hasRegistered(p);
   if (!registered) {
     throw new HttpError(400, '该仓库尚未在 GitAtlas 中打开，请先打开仓库', { code: 'REPO_NOT_OPEN' });
   }
@@ -104,7 +103,7 @@ async function resolveOpenTop(inputPath: unknown): Promise<string> {
   return top;
 }
 
-/** 打开仓库并返回首屏快照（/api/repos/open 使用）。 */
+/** 打开任意存在的本地 worktree（无需预先登记），成功后进入 recents 并返回首屏快照。 */
 export async function openRepoWithStatus(inputPath: unknown): Promise<OpenRepoResult> {
   const top = await resolveOpenTop(inputPath);
   rememberRepo(top);
@@ -117,6 +116,8 @@ export async function openRepo(inputPath: unknown): Promise<RepoInfo> {
 }
 
 export async function initRepo(input: { path?: string; bare?: boolean; initialBranch?: string }): Promise<RepoInfo> {
+  // 精简模式不支持裸仓库：在任何 git 调用/建目录/写注册表之前拒绝。
+  if (input.bare) throw badRequest('精简模式不支持创建裸仓库');
   if (typeof input.path !== 'string' || input.path.trim() === '') throw badRequest('请输入要初始化的目录路径');
   const p = normPath(input.path.trim());
   if (fs.existsSync(p) && fs.readdirSync(p).length > 0 && !fs.existsSync(path.join(p, '.git'))) {
@@ -124,7 +125,6 @@ export async function initRepo(input: { path?: string; bare?: boolean; initialBr
   }
   await fsp.mkdir(p, { recursive: true });
   const args = ['init'];
-  if (input.bare) args.push('--bare');
   if (input.initialBranch && input.initialBranch.trim()) args.push('-b', input.initialBranch.trim());
   args.push(p);
   const r = await runGit(p, args, { timeoutMs: 60_000 });

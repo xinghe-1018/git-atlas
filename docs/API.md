@@ -15,12 +15,21 @@
 - `DELETE /api/journal` → `{ ok: true }`
 
 ## 仓库管理
-- `GET /api/repos` → `{ recent: RecentRepo[] }`
+- `GET /api/repos` → `ReposResponse { recent: RecentRepo[], pinned: PinnedRepo[] }`
 - `POST /api/repos/open { path }` → `{ repo: RepoInfo }`（校验是 git 仓库，记入最近列表，同路径去重）
 - `POST /api/repos/init { path, bare?, initialBranch? }` → `{ repo: RepoInfo }`（目录不存在则 mkdir -p）
 - `POST /api/repos/clone { url, path, branch? }` → `{ repo: RepoInfo }`
 - `POST /api/repos/remove-recent { path }` → `{ ok: true }`
 - `GET /api/fs/list?path=` → `FsListResult`（目录浏览器；默认用户主目录；不显示隐藏目录；每个子目录带 isRepo）
+
+### 本地仓库目录与发现
+- `GET /api/repos/catalog?refresh=0|1` → `RepoCatalogView { entries: CatalogEntry[], scanRoots: string[], scannedAt: string | null, truncated: boolean, errors: ScanError[] }`（最近 + 固定 + 扫描发现的合并视图；条目含 `kind: worktree|bare|other|missing`、`openable`、`pinned`、`lastOpened`、`sources`；`refresh=1` 重读磁盘存在性/元数据，不重新扫描）
+- `POST /api/repos/pin { path }` → `PinResult { ok: true, entry: CatalogEntry }`
+- `POST /api/repos/unpin { path }` → `UnpinResult { ok: true, entry: CatalogEntry | null }`
+- `POST /api/repos/scan { roots?, depth?, mode?: "quick"|"full", waitMs? }` → `ScanState`（默认扫描记录过的根目录；`waitMs` 内同步等待，超时返回 `status: "running"` 的 scanId，后续用 GET 轮询）
+- `GET /api/repos/scan/:scanId` → `ScanState { scanId, status: "running"|"done"|"cancelled", roots, repos: ScannedRepo[], visitedDirs, skipped, complete, truncated, stoppedBy?, errors, elapsedMs, scannedAt, added, reused? }`
+- `DELETE /api/repos/scan/:scanId` → `ScanState`（取消进行中的扫描；已结束的扫描原样返回）
+- `POST /api/repos/scan-roots/remove { root }` → `ScanRootsResult { ok: true, scanRoots: string[] }`（只移除扫描位置，不删除仓库记录）
 
 ## 仓库信息
 - `GET /api/repo/info?repo=` → `RepoInfo`（branch/detached/headSha/upstream/ahead/behind/operation/bisectActive/remotes/user/stashCount/branchCount/tagCount/lastCommit）
@@ -31,6 +40,11 @@
 - `POST /api/worktree/stage { repo, paths[] }` → `OpResult`（`git add -- <paths>`）
 - `POST /api/worktree/unstage { repo, paths[] }` → `OpResult`（`git restore --staged -- <paths>`；无 HEAD 时用 `git rm --cached -r -- <paths>`）
 - `POST /api/worktree/discard { repo, paths[] }` → `OpResult`（已跟踪：`git restore --staged --worktree --source=HEAD -- <paths>`；未跟踪文件：`git clean -fd -- <paths>`）
+- `POST /api/worktree/save { repo, message?, includeUntracked?, push?, remote? }` → `SaveResult { ok: true, created, commit: SaveCommitInfo | null, push?: SavePushResult, status: WorktreeStatus }`
+  - 一次请求完成「暂存全部修改（含未跟踪）→ 提交 →（可选）推送」；`message` 为空时生成自动提交说明（`autoMessage: true`）；无改动时 `created: false`。
+  - `commit.undo` 给出能否撤销（`available` / `reason: pushed|root|merge|detached|operation|not-last-save`）。
+  - `push` 是部分成功语义：提交已产生后推送失败仍返回 HTTP 200，`push.ok: false` 并带 `code: PUSH_REJECTED|PUSH_AUTH_FAILED|PUSH_NETWORK|PUSH_FAILED`、`skipped: NO_REMOTE|NO_BRANCH|DETACHED_HEAD|BEHIND|AMBIGUOUS_REMOTE`、`message`、`detail`。
+- `POST /api/worktree/undo-save { repo, sha, allowPushed? }` → `UndoSaveResult { ok: true, undoneSha, head: string | null, subject, status: WorktreeStatus }`（仅撤销最近一次保存且改动保留在工作区；拒绝时为 HTTP 409/422，`code` 为 `HEAD_MOVED`、`UNDO_NOT_SAVE`、`UNDO_ROOT_COMMIT`、`UNDO_MERGE_COMMIT`、`UNDO_PUSHED` 或 `REPO_BUSY`）
 - `POST /api/worktree/stage-hunk { repo, path, hunkIndex, staged?: boolean }`：
   - `staged=false`（默认）：从 `git diff -- path` 取第 hunkIndex 个 hunk，构造单 hunk patch，`git apply --cached --whitespace=nowarn` 暂存该 hunk。
   - `staged=true`：从 `git diff --cached -- path` 取第 hunkIndex 个 hunk，反向 `git apply --cached -R` 取消暂存该 hunk。
@@ -116,4 +130,6 @@
   - `POST /api/advanced/clean { repo, includeIgnored?, paths? }` → `OpResult`（`git clean -fd [-x] [-- paths]`）
 
 ## 前端路由/视图
-工作台(working) · 历史(history) · 分支(branches) · 远程(remotes) · 标签(tags) · 储藏(stash) · 冲突(conflicts) · 高级(tools) · 命令日志(journal)
+- **极简模式（默认）**：单屏工作台（项目 / 分支 / 同步 / 刷新 / 更多；状态 + 单行保存 + 版本时间线）；`localStorage` 键 `gitatlas.mode`（`simple` | `pro`）。
+- **专业模式**：工作台(working) · 历史(history) · 分支(branches) · 远程(remotes) · 标签(tags) · 储藏(stash) · 冲突(conflicts) · 高级(tools) · 命令日志(journal)；侧栏底部可返回极简模式。
+- 全局快捷键：`Ctrl+K` / `Cmd+K` 打开快速切换面板（搜索并打开本机项目）。

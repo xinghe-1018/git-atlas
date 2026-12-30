@@ -106,6 +106,18 @@ html[data-mode='simple'] body { font-size: 13.5px; }
   text-overflow: ellipsis;
 }
 .sm-branch svg { flex: none; }
+.sm-branch--btn {
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.sm-branch--btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.sm-branch--btn:disabled { opacity: 0.6; cursor: default; }
+.sm-branch__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .sm-sync {
   display: inline-flex;
@@ -1036,6 +1048,106 @@ html[data-mode='simple'] body { font-size: 13.5px; }
 .sm-field__label { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .sm-field__row { display: flex; align-items: center; gap: 6px; }
 .sm-field__row .sm-input { flex: 1; min-width: 0; }
+
+/* ── branch switcher ───────────────────────────────────── */
+.sm-branchpanel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.sm-branchpanel__search { position: relative; display: flex; align-items: center; }
+.sm-branchpanel__search > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--faint);
+  pointer-events: none;
+}
+.sm-branchpanel__search .sm-input { padding-left: 29px; }
+.sm-branchpanel__list {
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.sm-branchrow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 7px 10px;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.sm-branchrow:last-child { border-bottom: none; }
+.sm-branchrow:hover:not(:disabled) { background: var(--surface-2); }
+.sm-branchrow:disabled { opacity: 0.55; cursor: default; }
+.sm-branchrow.is-current { background: var(--accent-soft); }
+.sm-branchrow:focus-visible { outline-offset: -2px; }
+.sm-branchrow__icon { flex: none; color: var(--faint); }
+.sm-branchrow.is-current .sm-branchrow__icon { color: var(--accent-text); }
+.sm-branchrow__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sm-branchrow__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sm-branchrow__sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sm-branchrow__cur {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.sm-branchpanel__empty { padding: 18px 10px; color: var(--muted); font-size: 12px; text-align: center; }
+.sm-branchpanel__new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+.sm-branchpanel__new .sm-input { flex: 1; min-width: 0; }
+.sm-branchpanel__new .sm-btn { flex: none; }
+.sm-branchpanel > .sm-textbtn { align-self: flex-start; }
+.sm-branchpanel .sm-loading { padding: 10px 2px; }
+.sm-branchchoice {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.sm-branchchoice__title { font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.sm-branchchoice__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sm-branchchoice__actions .sm-btn { height: 30px; padding: 0 10px; font-size: 12px; }
+.sm-branchpanel button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.sm-branchpanel .sm-branchrow:focus-visible { outline-offset: -2px; }
 
 .sm-seg {
   align-self: flex-start;

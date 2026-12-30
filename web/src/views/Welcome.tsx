@@ -1,55 +1,12 @@
-import { useEffect, useState } from 'react';
-import {
-  FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, GitBranch, ArrowRight,
-} from 'lucide-react';
-import type { RecentRepo, RepoInfo, WorktreeStatus } from '@shared/types';
-import { api, errorText, errorDetail } from '../api';
-import { useToast } from '../components/Toast';
+import { useState } from 'react';
+import { FolderOpen, FolderPlus, Download } from 'lucide-react';
+import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { RepoModal, type RepoModalMode } from '../components/RepoModal';
-import { Spinner, EmptyState } from '../components/ui';
-import { relTime } from '../lib/format';
+import { RepoCatalogPanel } from '../components/RepoCatalogPanel';
 
 export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, status?: WorktreeStatus | null) => void }) {
-  const toast = useToast();
-  const [recent, setRecent] = useState<RecentRepo[] | null>(null);
-  const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState<RepoModalMode | null>(null);
-  const [opening, setOpening] = useState<string | null>(null);
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const res = await api.listRepos();
-      setRecent(res.recent);
-    } catch (e) {
-      toast.error('读取最近仓库失败', errorDetail(e) || errorText(e));
-      setRecent([]);
-    } finally { setLoading(false); }
-  };
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
-
-  const openRecent = async (r: RecentRepo) => {
-    if (opening) return;
-    setOpening(r.path);
-    try {
-      const res = await api.openRepo(r.path);
-      onOpened(res.repo, res.status);
-    } catch (e) {
-      toast.error('打开仓库失败', errorDetail(e) || errorText(e));
-      void load();
-    } finally { setOpening(null); }
-  };
-
-  const removeRecent = async (r: RecentRepo) => {
-    try {
-      await api.removeRecent(r.path);
-      setRecent((prev) => (prev || []).filter((x) => x.path !== r.path));
-    } catch (e) {
-      toast.error('移除记录失败', errorDetail(e) || errorText(e));
-    }
-  };
-
-  const list = recent ?? [];
   return (
     <div className="welcome">
       <div className="welcome__hero">
@@ -80,36 +37,8 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, statu
         </button>
       </div>
 
-      <div className="card">
-        <div className="card__head">
-          <div className="card__title"><Clock size={15} /> 最近打开的仓库 {list.length > 0 && <span className="badge badge--muted">{list.length}</span>}</div>
-          <button type="button" className="icon-btn icon-btn--sm" title="刷新最近仓库" disabled={loading} onClick={() => void load()}><RefreshCw size={13} /></button>
-        </div>
-        <div style={{ padding: '4px 14px 14px' }}>
-          {loading && recent === null ? (
-            <div className="center-load"><Spinner /> 读取最近仓库…</div>
-          ) : list.length === 0 ? (
-            <EmptyState icon={<FolderOpen size={22} />} title="还没有打开过仓库" />
-          ) : (
-            <div className="recent-list">
-              {list.map((r) => (
-                <div key={r.path} className="recent-item recent-item--row" role="button" tabIndex={0}
-                  onClick={() => void openRecent(r)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void openRecent(r); }}>
-                  <span className="recent-item__icon"><span className="icon-swap" key={opening === r.path ? 'loading' : 'idle'}>{opening === r.path ? <Spinner size={15} /> : <GitBranch size={15} />}</span></span>
-                  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span className="recent-item__name">{r.name} {r.exists === false && <span className="recent-item__missing badge badge--red">目录不存在</span>}</span>
-                    <span className="recent-item__path">{r.path}</span>
-                  </span>
-                  <span className="muted small" style={{ flex: 'none' }}>{r.lastOpened ? relTime(new Date(r.lastOpened).toISOString()) : ''}</span>
-                  <button type="button" className="icon-btn icon-btn--sm" title="从最近列表移除" aria-label={'移除 ' + r.name}
-                    onClick={(e) => { e.stopPropagation(); void removeRecent(r); }}><X size={13} /></button>
-                  <ArrowRight size={14} style={{ color: 'var(--faint)', flex: 'none' }} />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+      <div className="card cat-pro">
+        <RepoCatalogPanel onOpened={onOpened} />
       </div>
 
       {modal && (

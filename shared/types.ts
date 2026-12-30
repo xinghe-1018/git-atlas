@@ -234,4 +234,133 @@ export interface ApiError {
   detail?: string;
   command?: string;
   code?: string;
+  scanId?: string;
+  step?: string;
+  staged?: boolean;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+// ---------- repository catalog / discovery ----------
+export type CatalogSource = 'recent' | 'pinned' | 'discovered' | 'manual';
+export type CatalogEntryKind = 'worktree' | 'bare' | 'other' | 'missing';
+export type ScanMode = 'quick' | 'full';
+export type ScanStatus = 'running' | 'done' | 'cancelled';
+export type ScanStopReason = 'cancelled' | 'maxDirs' | 'maxMs' | 'maxRepos' | 'error';
+
+export interface PinnedRepo { path: string; name: string; pinnedAt: number }
+
+export interface CatalogEntry {
+  path: string;
+  name: string;
+  exists: boolean;
+  isRepo: boolean;
+  kind: CatalogEntryKind;
+  bare: boolean;
+  openable: boolean;
+  pinned: boolean;
+  lastOpened: number | null;
+  pinnedAt?: number;
+  mtimeMs?: number;
+  sources: CatalogSource[];
+}
+
+export interface ScanError { path: string; message: string }
+
+export interface ScannedRepo {
+  path: string;
+  name: string;
+  root: string;
+  mtimeMs: number;
+  kind: 'worktree' | 'bare';
+}
+
+export interface ScanState {
+  scanId: string;
+  status: ScanStatus;
+  roots: string[];
+  repos: ScannedRepo[];
+  visitedDirs: number;
+  skipped: number;
+  complete: boolean;
+  truncated: boolean;
+  stoppedBy?: ScanStopReason;
+  errors: ScanError[];
+  elapsedMs: number;
+  scannedAt: string | null;
+  added: number;
+  reused?: boolean;
+}
+
+export interface ScanInput { roots?: string[]; depth?: number; mode?: ScanMode; waitMs?: number }
+
+export interface RepoCatalogView {
+  entries: CatalogEntry[];
+  scanRoots: string[];
+  scannedAt: string | null;
+  truncated: boolean;
+  errors: ScanError[];
+}
+
+export interface ReposResponse { recent: RecentRepo[]; pinned: PinnedRepo[] }
+export interface PinResult { ok: true; entry: CatalogEntry }
+export interface UnpinResult { ok: true; entry: CatalogEntry | null }
+export interface ScanRootsResult { ok: true; scanRoots: string[] }
+
+// ---------- atomic save / undo-save ----------
+export interface SaveInput {
+  repo: string;
+  message?: string;
+  includeUntracked?: boolean;
+  push?: boolean;
+  remote?: string;
+}
+
+export type SaveFileStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
+export interface SaveCommitFile { path: string; status: SaveFileStatus }
+export type UndoUnavailableReason = 'pushed' | 'root' | 'merge' | 'detached' | 'operation' | 'not-last-save';
+export interface SaveUndoInfo { available: boolean; reason?: UndoUnavailableReason }
+
+export interface SaveCommitInfo {
+  sha: string;
+  subject: string;
+  message: string;
+  autoMessage: boolean;
+  headBefore: string | null;
+  branch: string | null;
+  files: SaveCommitFile[];
+  undo: SaveUndoInfo;
+}
+
+export type PushSkipReason = 'NO_REMOTE' | 'NO_BRANCH' | 'DETACHED_HEAD' | 'BEHIND' | 'AMBIGUOUS_REMOTE';
+export type PushFailureCode = 'PUSH_REJECTED' | 'PUSH_AUTH_FAILED' | 'PUSH_NETWORK' | 'PUSH_FAILED';
+
+export interface SavePushResult {
+  attempted: boolean;
+  ok: boolean;
+  skipped?: PushSkipReason;
+  code?: PushFailureCode;
+  message?: string;
+  detail?: string;
+  output?: string;
+  remote?: string;
+  branch?: string;
+}
+
+export interface SaveResult {
+  ok: true;
+  created: boolean;
+  commit: SaveCommitInfo | null;
+  push?: SavePushResult;
+  status: WorktreeStatus;
+}
+
+export interface UndoSaveInput { repo: string; sha: string; allowPushed?: boolean }
+
+export interface UndoSaveResult {
+  ok: true;
+  undoneSha: string;
+  head: string | null;
+  subject: string;
+  status: WorktreeStatus;
 }

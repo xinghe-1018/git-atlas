@@ -5,10 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import express from 'express';
-import { rememberRepo, forgetRepo } from '../server/git/repo.ts';
-import { registerOpsRoutes } from '../server/routes/ops.ts';
-import { HttpError } from '../server/errors.ts';
-import * as ops from '../server/git/ops.ts';
+
+// 隔离：必须在加载任何 server 模块之前设置 GIT_ATLAS_HOME（repo.ts 懒读取该 env）。
+const HOME_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'git-atlas-ops-home-'));
+process.env.GIT_ATLAS_HOME = path.join(HOME_ROOT, 'state');
+const { rememberRepo, forgetRepo } = await import('../server/git/repo.ts');
+const { registerOpsRoutes } = await import('../server/routes/ops.ts');
+const { HttpError } = await import('../server/errors.ts');
+const ops = await import('../server/git/ops.ts');
+const hist = await import('../server/git/history.ts');
 
 const tempDirs: string[] = [];
 const registered: string[] = [];
@@ -81,6 +86,7 @@ after(() => {
   for (const d of tempDirs) {
     try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+  try { fs.rmSync(HOME_ROOT, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
 test('branches: create, checkout, merge, rename, delete, detach', async () => {
@@ -218,6 +224,9 @@ test('stash: push, list, show, apply, pop, drop', async () => {
   assert.equal(pushed.ok, true);
   assert.equal(readRepoFile(repo, 'a.txt'), 'base\n');
   assert.ok(!fs.existsSync(path.join(repo, 'new.txt')));
+  const logAfterStash = await hist.getLog(repo, { limit: 20 });
+  assert.equal(logAfterStash.commits.length, 1, 'stash 内部提交不应混进历史时间线');
+  assert.ok(logAfterStash.commits.every((c) => c.subject === 'base'));
 
   let { stashes } = await ops.listStashes(repo);
   assert.equal(stashes.length, 1);

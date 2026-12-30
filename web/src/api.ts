@@ -4,6 +4,8 @@ import type {
   OperationState, RebasePlanCommit, RebaseStep, WorktreeInfo, SubmoduleInfo, BisectState, CleanPreview,
   JournalEntry, JournalSummaryEntry, BlameLine, CreateBranchInput, MergeInput, PullInput, PushInput, StashPushInput,
   ResolveConflictInput, ResetInput,
+  ReposResponse, RepoCatalogView, PinResult, UnpinResult, ScanState, ScanInput, ScanRootsResult,
+  SaveInput, SaveResult, UndoSaveInput, UndoSaveResult,
 } from '@shared/types';
 
 export class ApiError extends Error {
@@ -11,13 +13,21 @@ export class ApiError extends Error {
   detail?: string;
   command?: string;
   code?: string;
-  constructor(status: number, message: string, extra?: { detail?: string; command?: string; code?: string }) {
+  scanId?: string;
+  step?: string;
+  staged?: boolean;
+  reason?: string;
+  /** 服务端错误附带的其他结构化字段（例如 scanId / step / staged / reason），原样保留给 UI 判定。 */
+  [key: string]: unknown;
+  constructor(status: number, message: string, extra?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.detail = extra?.detail;
-    this.command = extra?.command;
-    this.code = extra?.code;
+    if (extra) {
+      for (const [key, value] of Object.entries(extra)) {
+        if (value !== undefined) (this as Record<string, unknown>)[key] = value;
+      }
+    }
   }
 }
 
@@ -48,11 +58,13 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     let data: any = null;
     try { data = await res.json(); } catch { /* ignore */ }
     const msg = (data && typeof data.error === 'string' && data.error) || ('请求失败（HTTP ' + res.status + '）');
-    throw new ApiError(res.status, msg, {
-      detail: data?.detail,
-      command: data?.command,
-      code: data?.code,
-    });
+    const extra: Record<string, unknown> = {};
+    if (data && typeof data === 'object') {
+      for (const key of ['detail', 'command', 'code', 'scanId', 'step', 'staged', 'reason']) {
+        if ((data as Record<string, unknown>)[key] !== undefined) extra[key] = (data as Record<string, unknown>)[key];
+      }
+    }
+    throw new ApiError(res.status, msg, extra);
   }
   return (await res.json()) as T;
 }
@@ -63,12 +75,22 @@ function get<T>(url: string, params?: Record<string, QueryValue>): Promise<T> {
 function post<T>(url: string, body?: unknown): Promise<T> {
   return request<T>('POST', url, body ?? {});
 }
+function del<T>(url: string): Promise<T> {
+  return request<T>('DELETE', url);
+}
 
 export const api = {
   health: () => get<{ ok: boolean; name: string; version: string; hasWeb: boolean }>('/api/health'),
 
   // ---- repos ----
-  listRepos: () => get<{ recent: RecentRepo[] }>('/api/repos'),
+  listRepos: () => get<ReposResponse>('/api/repos'),
+  repoCatalog: (refresh = false) => get<RepoCatalogView>('/api/repos/catalog', { refresh: refresh ? 1 : undefined }),
+  pinRepo: (path: string) => post<PinResult>('/api/repos/pin', { path }),
+  unpinRepo: (path: string) => post<UnpinResult>('/api/repos/unpin', { path }),
+  scanRepos: (input: ScanInput = {}) => post<ScanState>('/api/repos/scan', input),
+  scanStatus: (scanId: string) => get<ScanState>('/api/repos/scan/' + encodeURIComponent(scanId)),
+  cancelScan: (scanId: string) => del<ScanState>('/api/repos/scan/' + encodeURIComponent(scanId)),
+  removeScanRoot: (root: string) => post<ScanRootsResult>('/api/repos/scan-roots/remove', { root }),
   openRepo: (path: string) => post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/open', { path }),
   initRepo: (path: string, initialBranch?: string) =>
     post<{ repo: RepoInfo; status: WorktreeStatus }>('/api/repos/init', { path, initialBranch }),
@@ -91,6 +113,8 @@ export const api = {
     post<OpResult>('/api/worktree/stage-hunk', { repo, path, hunkIndex, staged }),
   commit: (repo: string, input: { message: string; amend?: boolean; signoff?: boolean; allowEmpty?: boolean; noVerify?: boolean }) =>
     post<{ sha: string; subject: string; output: string }>('/api/worktree/commit', { repo, ...input }),
+  save: (input: SaveInput) => post<SaveResult>('/api/worktree/save', input),
+  undoSave: (input: UndoSaveInput) => post<UndoSaveResult>('/api/worktree/undo-save', input),
 
   // ---- history ----
   log: (repo: string, params: { limit?: number; skip?: number; ref?: string; search?: string; author?: string; path?: string } = {}) =>
