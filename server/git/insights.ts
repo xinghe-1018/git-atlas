@@ -5,7 +5,7 @@ import { repoInfo } from './repo.ts';
 import type {
   GithubInsights, InsightsBranch, InsightsCommit, InsightsContributor, InsightsIssueStats,
   InsightsLanguage, InsightsRelease, InsightsRepoMeta, InsightsWeek, LocalContributor, LocalInsights,
-  RepoInsights, RepoInfo,
+  NpmDailyDownloads, NpmInsights, RepoInsights, RepoInfo,
 } from '../../shared/types.ts';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -560,15 +560,123 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
   };
 }
 
+// ---------- npm downloads ----------
+
+const DEFAULT_NPM_API = 'https://api.npmjs.org';
+const NPM_REQUEST_TIMEOUT_MS = 10_000;
+const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
+const NPM_UNAVAILABLE = 'npm 下载量暂时取不到。';
+
+function npmApiBase(): string {
+  return (process.env.GIT_ATLAS_NPM_API || DEFAULT_NPM_API).replace(/\/+$/, '');
+}
+
+export interface NpmManifest {
+  name: string;
+  version: string | null;
+}
+
+/** 从 package.json 判断是否是公开的 npm 包；private、缺少名字或名字不合法时返回 null。 */
+export function parseNpmManifest(raw: string | null | undefined): NpmManifest | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj.private === true) return null;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!name || name.length > 214 || !NPM_NAME_RE.test(name)) return null;
+  const version = typeof obj.version === 'string' && obj.version.trim() !== '' ? obj.version.trim() : null;
+  return { name, version };
+}
+
+/** 解析 npm downloads range 响应（按日期升序、聚合重复日期）。 */
+export function parseNpmRange(raw: unknown): { daily: NpmDailyDownloads[]; rangeStart: string | null; rangeEnd: string | null } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.downloads)) return null;
+  const byDay = new Map<string, number>();
+  for (const item of obj.downloads) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const day = typeof row.day === 'string' ? row.day : '';
+    const count = typeof row.downloads === 'number' && Number.isFinite(row.downloads) && row.downloads >= 0 ? Math.round(row.downloads) : null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || count === null) continue;
+    byDay.set(day, (byDay.get(day) ?? 0) + count);
+  }
+  const daily = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, downloads]) => ({ day, downloads }));
+  return {
+    daily,
+    rangeStart: asString(obj.start) ?? daily[0]?.day ?? null,
+    rangeEnd: asString(obj.end) ?? daily[daily.length - 1]?.day ?? null,
+  };
+}
+
+function emptyNpmInsights(manifest: NpmManifest): NpmInsights {
+  return {
+    packageName: manifest.name,
+    version: manifest.version,
+    url: `https://www.npmjs.com/package/${manifest.name}`,
+    lastDay: null,
+    lastWeek: null,
+    lastMonth: null,
+    daily: [],
+    rangeStart: null,
+    rangeEnd: null,
+  };
+}
+
+async function fetchNpmInsights(repo: string, info: RepoInfo): Promise<{ npm: NpmInsights | null; error: string | null }> {
+  if (info.isEmpty || !info.headSha) return { npm: null, error: null };
+  const manifestR = await runGitLimited(repo, ['show', 'HEAD:package.json'], { silent: true, timeoutMs: 10_000 });
+  if (manifestR.code !== 0) return { npm: null, error: null };
+  const manifest = parseNpmManifest(manifestR.stdout);
+  if (!manifest) return { npm: null, error: null };
+  const base = emptyNpmInsights(manifest);
+  let res: Response;
+  try {
+    res = await fetch(`${npmApiBase()}/downloads/range/last-month/${encodeURIComponent(manifest.name)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', 'User-Agent': 'git-atlas' },
+      signal: AbortSignal.timeout(NPM_REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return { npm: base, error: NPM_UNAVAILABLE };
+  }
+  // package.json 声明了包名但 npm 上还没有这个包：视为没有 npm 包，不展示卡片。
+  if (res.status === 404) return { npm: null, error: null };
+  if (!res.ok) return { npm: base, error: NPM_UNAVAILABLE };
+  let raw: unknown;
+  try { raw = await res.json(); } catch { return { npm: base, error: NPM_UNAVAILABLE }; }
+  const range = parseNpmRange(raw);
+  if (!range || range.daily.length === 0) return { npm: base, error: NPM_UNAVAILABLE };
+  const daily = range.daily;
+  const sum = (items: NpmDailyDownloads[]) => items.reduce((n, d) => n + d.downloads, 0);
+  return {
+    npm: {
+      ...base,
+      lastDay: daily[daily.length - 1]?.downloads ?? null,
+      lastWeek: sum(daily.slice(-7)),
+      lastMonth: sum(daily),
+      daily,
+      rangeStart: range.rangeStart,
+      rangeEnd: range.rangeEnd,
+    },
+    error: null,
+  };
+}
+
 // ---------- public API ----------
 
 async function buildInsights(repoPath: string): Promise<RepoInsights> {
   const info = await repoInfo(repoPath);
-  const [local, remotes] = await Promise.all([computeLocalInsights(repoPath, info), remoteUrls(repoPath)]);
+  const npmTask = fetchNpmInsights(repoPath, info).catch(() => ({ npm: null, error: null as string | null }));
+  const [local, remotes, npmResult] = await Promise.all([computeLocalInsights(repoPath, info), remoteUrls(repoPath), npmTask]);
   const ghRemote = pickGithubRemote(remotes);
   let github: GithubInsights | null = null;
   let githubError: string | null = null;
   const warnings: string[] = [];
+  if (npmResult.error) warnings.push(npmResult.error);
   if (ghRemote) {
     try {
       const auth = readGithubAuth();
@@ -588,6 +696,8 @@ async function buildInsights(repoPath: string): Promise<RepoInsights> {
     githubFullName: ghRemote?.fullName ?? null,
     github,
     local,
+    npm: npmResult.npm,
+    npmError: npmResult.error,
     githubError,
     warnings,
     fetchedAt: new Date().toISOString(),

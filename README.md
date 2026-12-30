@@ -13,7 +13,7 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 | 极简模式（默认） | 紧凑的单屏工作台：顶栏只有项目 / 分支 / 同步 / 刷新 / 更多，主区是状态、单行保存与版本时间线；内联展开文件与逐文件 diff；支持保存并上传、撤销这次保存、一键下载 / 上传、dirty 时切换分支的三选一、冲突三选一处理。欢迎页可打开本机 / 新建 / 从网上下载 / 从 GitHub 导入；可在「更多」进入专业模式，随时返回 |
 | 仓库管理 | 本机仓库目录：最近打开 + 固定 + 自动扫描发现（默认目录、可过滤、可取消）合并在一个列表里；支持全盘扫描（所有磁盘根，扫描中实时逐行显示新发现的仓库）；`Ctrl+K` 快速切换项目；打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；每 12 秒自动刷新状态，也可手动刷新 |
 | GitHub 导入 | 用个人访问令牌登录 GitHub（`repo` 权限），列出 / 搜索账号可见仓库，点一行直接克隆到 `~/GitAtlas/<repo>` 并打开，同时自动进入「项目数据」；登录后 fetch / pull / push 等自动带上仅对 `github.com` 生效的认证；git 网络操作自动走 Windows 系统代理（或已有 `HTTPS_PROXY` 等环境变量）；令牌只保存在本机状态目录，不写进仓库配置、URL 或操作日志 |
-| 项目数据 | 每个仓库的全局仪表盘（极简顶栏的脉冲图标 / 「更多 → 项目数据」，专业模式侧栏「项目数据」）：Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI；近 52 周提交与代码增删图；语言构成、贡献者、Issue 与 PR 开闭、发布版本、分支、标签、最近提交。GitHub 数据与本机 Git 统计合并展示，未连 GitHub 或部分接口失败时自动降级到本地数据 |
+| 项目数据 | 每个仓库的全局仪表盘（极简顶栏的脉冲图标 / 「更多 → 项目数据」，专业模式侧栏「项目数据」）：Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI；近 52 周提交与代码增删图；语言构成、贡献者、Issue 与 PR 开闭、发布版本、分支、标签、最近提交。GitHub 数据与本机 Git 统计合并展示；根 `package.json` 声明公开 npm 包时额外展示 npm 近 7 天 / 近 30 天 / 昨日下载量与近 30 天每日柱状图（`private` 或未发布不显示）；未连 GitHub 或部分接口失败时自动降级到本地数据 |
 | 工作台 | 冲突 / 已暂存 / 更改 / 未跟踪分组；单文件暂存 / 取消暂存 / 丢弃；**逐 hunk 暂存与取消暂存**；提交（支持 `--amend`、`--signoff`、`--allow-empty`、`--no-verify`，`Ctrl+Enter` 提交）；未跟踪文件清理；diff 预览 |
 | 提交历史 | 可视化提交图（多泳道、合并环、HEAD / 分支 / 远程 / 标签引用徽章）；按消息、作者、路径、引用筛选；提交详情与文件 diff；**行级追溯（Blame）**；从任意提交新建分支 / 打标签 / cherry-pick / revert / reset（soft / mixed / hard） |
 | 分支 | 本地 / 远程分支列表；新建并检出、检出、重命名、删除（强制删除确认）；合并（`--no-ff`、`--squash`、自定义提交信息）；变基到指定分支 |
@@ -190,7 +190,7 @@ pnpm verify        # typecheck + build + 全量测试
 - `tests/catalog-perf.test.ts`：1000 仓库目录合并 / 视图性能与顺序保持（mergeScan < 20ms、view < 1.5s）。
 - `tests/github.test.ts`：GitHub 登录 / 退出、仓库列表与搜索、导入到指定目录、失败清理、令牌不落盘到仓库配置与响应；用本地 mock API 与裸仓库覆盖全链路。
 - `tests/proxy.test.ts`：Windows 注册表代理输出解析、单地址与分协议代理写法、NO_PROXY 归一化、已有代理环境变量不被覆盖。
-- `tests/insights.test.ts`：GitHub 远端 URL 解析、本机周统计解析、项目数据聚合（KPI / 语言 / 贡献者 / 周活跃 / Issue 与 PR 计数 / 发布 / 缓存）、部分接口失败降级与无远端 / API 失败回退。
+- `tests/insights.test.ts`：GitHub 远端 URL 解析、本机周统计解析、项目数据聚合（KPI / 语言 / 贡献者 / 周活跃 / Issue 与 PR 计数 / 发布 / npm 下载量 / 缓存）、部分接口失败降级与无远端 / API 失败回退。
 - `tests/actions.test.ts`：动作注册表元数据一致性、前置条件 STALE_STATE、clientRequestId 幂等、oplog 持久化/脱敏/WIP 救援、15+ 动作撤销矩阵与 NOT_UNDOABLE、`undo-last` 动作。
 - `tests/phase3.test.ts`：cat-file 持久进程池（读取、并发、崩溃重启、退出清理）、commit-graph 检测、增量扫描指纹缓存与回退、游标分页与历史索引。
 - `tests/query.test.ts`：QueryClient SWR 缓存、去重、防乱序、AbortController、LRU 淘汰与失效；hash 路由解析与格式化。

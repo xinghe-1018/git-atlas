@@ -474,6 +474,30 @@ export interface LocalInsights {
   languages: InsightsLanguage[];
 }
 
+export interface NpmDailyDownloads {
+  /** YYYY-MM-DD（UTC 日期） */
+  day: string;
+  downloads: number;
+}
+
+export interface NpmInsights {
+  packageName: string;
+  /** 项目 package.json 中声明的版本号。 */
+  version: string | null;
+  /** npm 包主页。 */
+  url: string;
+  /** 最近一个完整日（API 的 end）的下载量。 */
+  lastDay: number | null;
+  /** 最近 7 天下载量合计。 */
+  lastWeek: number | null;
+  /** 最近 30 天下载量合计。 */
+  lastMonth: number | null;
+  /** 最近 30 天每日下载量（升序）；取不到时为空数组。 */
+  daily: NpmDailyDownloads[];
+  rangeStart: string | null;
+  rangeEnd: string | null;
+}
+
 export interface RepoInsights {
   repo: string;
   name: string;
@@ -482,6 +506,10 @@ export interface RepoInsights {
   githubFullName: string | null;
   github: GithubInsights | null;
   local: LocalInsights;
+  /** 根 package.json 声明了公开 npm 包名时返回 npm 下载量；没有 npm 包或包未发布时为 null。 */
+  npm: NpmInsights | null;
+  /** 已识别到 npm 包但下载量接口失败时的原因。 */
+  npmError: string | null;
   /** 整体取不到 GitHub 数据时的原因；未登录/无 GitHub 远端时为 null。 */
   githubError: string | null;
   /** 部分数据源失败的提示（页面仍展示其余数据）。 */

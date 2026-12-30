@@ -3,7 +3,7 @@ import {
   AlertTriangle, ArrowLeft, CircleDot, ExternalLink, Eye, FileCode2, GitBranch, GitCommitHorizontal, GitFork,
   GitPullRequest, Globe, HardDrive, Loader2, Lock, RefreshCw, Scale, Star, Tag, Users,
 } from 'lucide-react';
-import type { GithubInsights, InsightsIssueStats, InsightsLanguage, InsightsRelease, InsightsWeek, RepoInsights } from '@shared/types';
+import type { GithubInsights, InsightsIssueStats, InsightsLanguage, InsightsRelease, InsightsWeek, NpmInsights, RepoInsights } from '@shared/types';
 import { api } from '../api';
 import { buildQueryKey } from '../lib/query';
 import { useQuery } from '../lib/useQuery';
@@ -514,6 +514,65 @@ function BranchesTagsCard({ branches, tags, localExists }: { branches: BranchRow
   );
 }
 
+function NpmCard({ npm, error }: { npm: NpmInsights; error: string | null }) {
+  const daily = npm.daily;
+  const hasData = daily.length > 0 && npm.lastWeek != null && npm.lastMonth != null;
+  const max = Math.max(1, ...daily.map((d) => d.downloads));
+  const recentFrom = Math.max(0, daily.length - 7);
+  return (
+    <Card
+      title="npm 下载量"
+      className="ins-card--npm"
+      meta={(
+        <a className="ins-npm__pkg" href={npm.url} target="_blank" rel="noreferrer" title="在 npm 打开">
+          {npm.packageName}
+          <ExternalLink size={10} />
+        </a>
+      )}
+    >
+      {!hasData ? (
+        <p className="ins-empty">{error || '暂无下载数据。'}</p>
+      ) : (
+        <div className="ins-npm">
+          <div className="ins-npm__hero">
+            <span className="ins-npm__big">{num(npm.lastWeek ?? 0)}</span>
+            <span className="ins-npm__unit">近 7 天</span>
+            {npm.version && <span className="ins-badge ins-npm__ver">v{npm.version}</span>}
+          </div>
+          <div className="ins-npm__sub">
+            <span>近 30 天 <b>{num(npm.lastMonth ?? 0)}</b></span>
+            <span>昨日 <b>{num(npm.lastDay ?? 0)}</b></span>
+          </div>
+          <div className="ins-npm__chart">
+            <div
+              className="ins-npm__bars"
+              role="img"
+              aria-label={`最近 ${daily.length} 天每日 npm 下载量，单日最高 ${num(max)} 次`}
+            >
+              {daily.map((d, i) => {
+                const h = d.downloads > 0 ? Math.max(8, Math.round((d.downloads / max) * 100)) : 3;
+                return (
+                  <span
+                    key={d.day}
+                    className={`ins-npm__bar${i >= recentFrom ? ' is-recent' : ''}${d.downloads === 0 ? ' is-zero' : ''}`}
+                    style={{ height: `${h}%` }}
+                    title={`${d.day} · ${num(d.downloads)} 次下载`}
+                  />
+                );
+              })}
+            </div>
+            <div className="ins-npm__axis" aria-hidden="true">
+              <span>{shortDay(daily[0].day)}</span>
+              <span>近 7 天</span>
+              <span>{shortDay(daily[daily.length - 1].day)}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function RecentCard({ recent, fullName }: { recent: { sha: string; subject: string; author: string; date: string | null }[]; fullName: string | null }) {
   return (
     <Card title="最近提交" className="ins-card--recent" meta={recent.length > 6 ? `显示 ${6} / 共 ${recent.length} 条` : recent.length > 0 ? `共 ${recent.length} 条` : undefined}>
@@ -735,10 +794,11 @@ export function InsightsView({ repo, revision, onBack }: { repo: string; revisio
             )}
           </div>
 
-          <div className={`ins-grid ${github ? 'ins-grid--github' : 'ins-grid--local'}`}>
+          <div className={`ins-grid ${github ? 'ins-grid--github' : 'ins-grid--local'}${data.npm ? ' ins-grid--npm' : ''}`}>
             <ActivityCard weeks={weeks} showCode={showCode} mode={chartMode} onMode={setChartMode} />
             <LangCard langs={langs} source={langSource} />
             <ContributorsCard rows={contribRows} total={contribTotal} source={github ? 'GitHub' : '本机'} />
+            {data.npm && <NpmCard npm={data.npm} error={data.npmError} />}
             {github?.issues && <IssuesCard issues={github.issues} />}
             {github && <ReleasesCard releases={github.releases} />}
             <RecentCard recent={recent} fullName={fullName} />

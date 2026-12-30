@@ -16,7 +16,7 @@ process.env.GIT_AUTHOR_EMAIL = 'atlas@example.com';
 process.env.GIT_COMMITTER_NAME = 'Atlas Test';
 process.env.GIT_COMMITTER_EMAIL = 'atlas@example.com';
 
-const { parseGithubRemote, parseLocalWeeklyLog, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
+const { parseGithubRemote, parseLocalWeeklyLog, parseNpmManifest, getRepoInsights, clearInsightsCache } = await import('../server/git/insights.ts');
 const { writeGithubAuth, clearGithubAuth } = await import('../server/git/github-auth.ts');
 const { registerGithubRoutes } = await import('../server/routes/github.ts');
 const { rememberRepo } = await import('../server/git/repo.ts');
@@ -26,11 +26,13 @@ const apiState = {
   failRepo: false, failLanguages: false, delayMs: 0,
   repoCalls: 0, openIssuesCalls: 0, activeApi: 0, maxActiveApi: 0,
 };
+const npmState = { calls: 0, fail: false, missing: false, days: 30, lastPackage: '' };
 
 after(() => {
   apiServer?.close();
   clearGithubAuth();
   delete process.env.GIT_ATLAS_GITHUB_API;
+  delete process.env.GIT_ATLAS_NPM_API;
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
@@ -64,6 +66,12 @@ function makeRepo(remoteUrl: string): string {
   gitSync(dir, ['commit', '-m', 'docs: add readme']);
   if (remoteUrl) gitSync(dir, ['remote', 'add', 'origin', remoteUrl]);
   return dir;
+}
+
+function addPackageJson(dir: string, pkg: Record<string, unknown>): void {
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  gitSync(dir, ['add', '-A']);
+  gitSync(dir, ['commit', '-m', 'chore: add package.json']);
 }
 
 async function startMockApi(): Promise<void> {
@@ -136,6 +144,20 @@ async function startMockApi(): Promise<void> {
     res.setHeader('Link', `<https://api.github.com/repos/octo/hello/pulls?state=${state}&per_page=1&page=${total}>; rel="last"`);
     res.json([{ id: 1 }]);
   });
+  app.get('/downloads/range/last-month/:pkg', (req, res) => {
+    npmState.calls += 1;
+    const pkg = String(req.params.pkg ?? '');
+    npmState.lastPackage = pkg;
+    if (npmState.fail) { res.status(500).json({ error: 'boom' }); return; }
+    if (npmState.missing || pkg === 'not-published-yet') { res.status(404).json({ error: `package ${pkg} not found` }); return; }
+    const end = new Date(Date.UTC(2026, 5, 29));
+    const downloads: { day: string; downloads: number }[] = [];
+    for (let i = npmState.days - 1; i >= 0; i -= 1) {
+      const d = new Date(end.getTime() - i * 86400000);
+      downloads.push({ day: d.toISOString().slice(0, 10), downloads: (npmState.days - i) * 10 });
+    }
+    res.json({ start: downloads[0].day, end: downloads[downloads.length - 1].day, package: pkg, downloads });
+  });
   await new Promise<void>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve());
     apiServer = s;
@@ -143,6 +165,7 @@ async function startMockApi(): Promise<void> {
   const addr = apiServer.address();
   if (!addr || typeof addr === 'string') throw new Error('no port');
   process.env.GIT_ATLAS_GITHUB_API = `http://127.0.0.1:${addr.port}`;
+  process.env.GIT_ATLAS_NPM_API = `http://127.0.0.1:${addr.port}`;
 }
 
 test('parseGithubRemote 识别常见 GitHub 远端写法', () => {
@@ -346,4 +369,120 @@ test('getRepoInsights：GitHub 刷新失败或仓库失效时回退 stale 缓存
   assert.equal(stale2.cached, true);
   assert.equal(stale2.stale, true);
   assert.equal(stale2.github?.meta.stars, 5);
+});
+
+test('parseNpmManifest 只接受公开且合法的包名', () => {
+  assert.deepEqual(parseNpmManifest('{"name":"hello-pkg","version":"1.0.0"}'), { name: 'hello-pkg', version: '1.0.0' });
+  assert.deepEqual(parseNpmManifest('{"name":"@scope/hello-pkg","version":"2.0.0"}'), { name: '@scope/hello-pkg', version: '2.0.0' });
+  assert.deepEqual(parseNpmManifest('{"name":"hello-pkg"}'), { name: 'hello-pkg', version: null });
+  assert.equal(parseNpmManifest('{"name":"x","version":"1.0.0","private":true}'), null);
+  assert.equal(parseNpmManifest('{"version":"1.0.0"}'), null);
+  assert.equal(parseNpmManifest('{"name":"Bad Name"}'), null);
+  assert.equal(parseNpmManifest('{"name":"@scope/"}'), null);
+  assert.equal(parseNpmManifest('{"name":".hidden"}'), null);
+  assert.equal(parseNpmManifest('not json'), null);
+  assert.equal(parseNpmManifest(''), null);
+  assert.equal(parseNpmManifest(undefined), null);
+});
+
+test('getRepoInsights 读取 package.json 对应 npm 包的下载量（含 scoped 包）', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  npmState.days = 30;
+  const repo = makeRepo('');
+  addPackageJson(repo, { name: 'hello-pkg', version: '1.2.3' });
+  npmState.calls = 0;
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.equal(npmState.lastPackage, 'hello-pkg');
+  assert.equal(data.npmError, null);
+  const npm = data.npm!;
+  assert.equal(npm.packageName, 'hello-pkg');
+  assert.equal(npm.version, '1.2.3');
+  assert.equal(npm.url, 'https://www.npmjs.com/package/hello-pkg');
+  assert.equal(npm.daily.length, 30);
+  assert.equal(npm.rangeStart, '2026-05-31');
+  assert.equal(npm.rangeEnd, '2026-06-29');
+  assert.equal(npm.daily[0].downloads, 10);
+  assert.equal(npm.daily[29].downloads, 300);
+  assert.equal(npm.lastDay, 300);
+  assert.equal(npm.lastWeek, 1890);
+  assert.equal(npm.lastMonth, 4650);
+  assert.deepEqual(data.warnings, []);
+  // scoped 包名要整体 URL 编码后请求
+  const scopedRepo = makeRepo('');
+  addPackageJson(scopedRepo, { name: '@scope/hello-pkg', version: '2.0.0' });
+  npmState.calls = 0;
+  const scoped = await getRepoInsights(scopedRepo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.equal(npmState.lastPackage, '@scope/hello-pkg');
+  assert.equal(scoped.npm?.packageName, '@scope/hello-pkg');
+  assert.equal(scoped.npm?.url, 'https://www.npmjs.com/package/@scope/hello-pkg');
+  assert.equal(scoped.npm?.lastWeek, 1890);
+  assert.equal(scoped.npmError, null);
+});
+
+test('getRepoInsights：private 包、非包项目、坏 package.json 都不请求 npm', async () => {
+  clearInsightsCache();
+  npmState.calls = 0;
+  const priv = makeRepo('');
+  addPackageJson(priv, { name: 'private-tool', version: '1.0.0', private: true });
+  const a = await getRepoInsights(priv, { fresh: true });
+  assert.equal(a.npm, null);
+  assert.equal(a.npmError, null);
+  assert.equal(npmState.calls, 0);
+  const plain = makeRepo('');
+  const b = await getRepoInsights(plain, { fresh: true });
+  assert.equal(b.npm, null);
+  assert.equal(b.npmError, null);
+  assert.equal(npmState.calls, 0);
+  const bad = makeRepo('');
+  fs.writeFileSync(path.join(bad, 'package.json'), '{oops', 'utf8');
+  gitSync(bad, ['add', '-A']);
+  gitSync(bad, ['commit', '-m', 'chore: bad package.json']);
+  const c = await getRepoInsights(bad, { fresh: true });
+  assert.equal(c.npm, null);
+  assert.equal(c.npmError, null);
+  assert.equal(npmState.calls, 0);
+});
+
+test('getRepoInsights：npm 上还没有这个包时 npm 为 null 且不报错', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  const repo = makeRepo('');
+  addPackageJson(repo, { name: 'not-published-yet', version: '0.0.1' });
+  npmState.calls = 0;
+  const data = await getRepoInsights(repo, { fresh: true });
+  assert.equal(npmState.calls, 1);
+  assert.equal(data.npm, null);
+  assert.equal(data.npmError, null);
+  assert.equal(data.warnings.length, 0);
+});
+
+test('getRepoInsights：npm 接口失败时保留包信息并记录 npmError 与 warning', async () => {
+  clearInsightsCache();
+  npmState.days = 30;
+  npmState.missing = false;
+  const repo = makeRepo('');
+  addPackageJson(repo, { name: 'hello-pkg', version: '1.2.3' });
+  npmState.calls = 0;
+  npmState.fail = true;
+  try {
+    const data = await getRepoInsights(repo, { fresh: true });
+    assert.equal(npmState.calls, 1);
+    assert.ok(data.npm);
+    assert.equal(data.npm!.packageName, 'hello-pkg');
+    assert.equal(data.npm!.version, '1.2.3');
+    assert.equal(data.npm!.lastDay, null);
+    assert.equal(data.npm!.lastWeek, null);
+    assert.equal(data.npm!.lastMonth, null);
+    assert.deepEqual(data.npm!.daily, []);
+    assert.equal(data.npmError, 'npm 下载量暂时取不到。');
+    assert.ok(data.warnings.includes('npm 下载量暂时取不到。'));
+    assert.equal(data.local.commits, 3);
+  } finally {
+    npmState.fail = false;
+  }
 });

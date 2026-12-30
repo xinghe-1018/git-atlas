@@ -165,6 +165,18 @@
     "contrib contrib contrib contrib contrib contrib brtags brtags brtags brtags brtags brtags"
     "recent recent recent recent recent recent recent recent recent recent recent recent";
 }
+.ins-grid--github.ins-grid--npm {
+  grid-template-areas:
+    "activity activity activity activity activity activity activity activity lang lang lang lang"
+    "contrib contrib contrib issues issues issues npm npm npm releases releases releases"
+    "recent recent recent recent recent recent recent recent brtags brtags brtags brtags";
+}
+.ins-grid--local.ins-grid--npm {
+  grid-template-areas:
+    "activity activity activity activity activity activity activity activity lang lang lang lang"
+    "contrib contrib contrib contrib npm npm npm npm brtags brtags brtags brtags"
+    "recent recent recent recent recent recent recent recent recent recent recent recent";
+}
 .ins-card {
   display: flex;
   flex-direction: column;
@@ -182,6 +194,7 @@
 .ins-card--releases { grid-area: releases; }
 .ins-card--recent { grid-area: recent; }
 .ins-card--brtags { grid-area: brtags; }
+.ins-card--npm { grid-area: npm; }
 .ins-card__head {
   display: flex;
   align-items: center;
@@ -455,6 +468,25 @@ a.ins-commit__link:hover { background: var(--surface-2); }
 .ins-commit__author { flex: 0 1 auto; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10.5px; }
 .ins-commit__date { flex: none; width: 58px; text-align: right; color: var(--faint); font-size: 10.5px; white-space: nowrap; }
 
+/* npm downloads */
+.ins-npm { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.ins-npm__pkg { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; overflow: hidden; color: var(--muted); font-size: 10.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.ins-npm__pkg:hover { color: var(--accent-text); text-decoration: underline; }
+.ins-npm__pkg svg { flex: none; }
+.ins-npm__hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; min-width: 0; }
+.ins-npm__big { color: var(--text); font-size: 22px; font-weight: 650; line-height: 1.15; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.ins-npm__unit { color: var(--muted); font-size: 11px; }
+.ins-npm__ver { margin-left: auto; font-size: 10px; font-variant-numeric: tabular-nums; }
+.ins-npm__sub { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; color: var(--faint); font-size: 10.5px; line-height: 1.4; }
+.ins-npm__sub b { color: var(--text-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ins-npm__chart { margin-top: auto; padding-top: 5px; min-width: 0; }
+.ins-npm__bars { display: flex; align-items: flex-end; gap: 2px; height: 34px; padding-bottom: 1px; border-bottom: 1px solid var(--border); }
+.ins-npm__bar { flex: 1 1 0; min-width: 2px; border-radius: 2px 2px 0 0; background: color-mix(in srgb, var(--accent) 42%, transparent); transition: background 0.12s ease; }
+.ins-npm__bar.is-recent { background: var(--accent); }
+.ins-npm__bar.is-zero { background: var(--border); }
+.ins-npm__bar:hover { background: var(--accent-text); }
+.ins-npm__axis { display: flex; justify-content: space-between; gap: 6px; margin-top: 3px; color: var(--faint); font-size: 9.5px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+
 /* status */
 .ins-loading { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 200px; color: var(--muted); font-size: 12.5px; }
 .ins-loading .sm-spin { color: var(--accent); }
@@ -479,7 +511,9 @@ a.ins-commit__link:hover { background: var(--surface-2); }
 /* responsive */
 @media (max-width: 1000px) {
   .ins-grid--github,
-  .ins-grid--local {
+  .ins-grid--local,
+  .ins-grid--github.ins-grid--npm,
+  .ins-grid--local.ins-grid--npm {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: none;
   }
@@ -491,7 +525,9 @@ a.ins-commit__link:hover { background: var(--surface-2); }
 }
 @media (max-width: 640px) {
   .ins-grid--github,
-  .ins-grid--local { grid-template-columns: 1fr; }
+  .ins-grid--local,
+  .ins-grid--github.ins-grid--npm,
+  .ins-grid--local.ins-grid--npm { grid-template-columns: 1fr; }
   .ins-grid .ins-card,
   .ins-grid .ins-card--activity,
   .ins-grid .ins-card--recent,
