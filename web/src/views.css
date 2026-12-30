@@ -53,20 +53,22 @@
 .hist-filters__more { display: flex; gap: 8px; flex-wrap: wrap; }
 .hist-filters__more .input { flex: 1; min-width: 120px; }
 .hist-list__scroll { flex: 1; min-height: 0; overflow: auto; padding: 2px 0 10px; }
-.hist-row { display: flex; align-items: stretch; border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent); cursor: pointer; height: 48px; position: relative; transition: background 0.1s; }
-.hist-row:hover { background: var(--hover); }
-.hist-row.is-selected { background: var(--accent-soft); }
-.hist-row.is-selected::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
-.hist-row__graph { flex: none; display: flex; align-items: center; }
-.hist-row__body { flex: 1; min-width: 0; padding: 5px 12px 5px 4px; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
-.hist-row__top { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.hist-row__subject { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 500; color: var(--text); min-width: 0; max-width: 100%; flex: 0 1 auto; }
-.hist-row__subject .ellipsis { flex: 0 1 auto; }
-.hist-row__refs { display: flex; gap: 4px; flex: none; max-width: 52%; overflow: hidden; }
-.hist-row__meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); min-width: 0; }
-.hist-row__meta .sha { font-size: 10.5px; padding: 0 5px; }
-.hist-row__author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hist-row__date { margin-left: auto; flex: none; }
+ .hist-row { --hist-bg: var(--surface); display: flex; align-items: stretch; border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent); cursor: pointer; height: 48px; position: relative; transition: background 0.1s; }
+ .hist-row:hover { --hist-bg: var(--hover); background: var(--hover); }
+ .hist-row.is-selected { --hist-bg: var(--accent-soft); background: var(--accent-soft); }
+ .hist-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); z-index: 1; }
+ .hist-row__graph { flex: none; display: flex; align-items: stretch; }
+ .hist-row__body { flex: 1; min-width: 0; padding: 6px 12px 6px 4px; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+ .hist-row__refs { display: flex; align-items: center; gap: 4px; min-width: 0; height: 20px; overflow: hidden; flex: none; }
+ .hist-row__refs .ref-pill { display: inline-block; flex: none; max-width: 148px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; line-height: 1.6; }
+ .hist-row__refs .hist-row__more-refs { color: var(--muted); background: var(--surface-2); }
+ .hist-row__subject { display: flex; align-items: center; gap: 7px; min-width: 0; flex: none; }
+ .hist-row__subject .ellipsis { flex: 0 1 auto; font-size: 12.5px; font-weight: 500; color: var(--text); line-height: 1.45; }
+ .hist-row__subject .hist-merge { flex: none; }
+ .hist-row__meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); min-width: 0; flex: none; line-height: 1.4; }
+ .hist-row__meta .sha { flex: none; min-width: 60px; text-align: center; font-size: 10.5px; padding: 1px 6px; }
+ .hist-row__author { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ .hist-row__date { margin-left: auto; flex: none; font-family: var(--mono); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .hist-list__foot { padding: 10px; display: flex; justify-content: center; border-top: 1px solid var(--border); flex: none; }
 .hist-graph { display: block; overflow: visible; }
 .hist-note { padding: 8px 14px; font-size: 11.5px; color: var(--muted); }
@@ -249,7 +251,6 @@
 .status-code--u { color: var(--red); background: var(--red-soft); }
 
 /* ---------- History detail extras ---------- */
-.hist-date-sep { padding: 10px 12px 3px 14px; font-size: 10.5px; font-weight: 650; letter-spacing: 0.5px; color: var(--faint); text-transform: uppercase; }
 .commit-file-diff { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; margin-top: 10px; background: var(--code-bg); }
 .blame-wrap { margin-top: 4px; }
 .hunk__more { padding: 5px 12px; font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--text) 3%, transparent); border-top: 1px dashed var(--border); }
@@ -438,7 +439,6 @@ html[data-vt-ok] .content > .history { animation: none; }
   .welcome-card { padding: 13px; }
   .topbar__title { font-size: 14.5px; }
   .wt-main__head { min-height: 48px; }
-  .hist-row { height: 52px; }
   .detail__actions .btn, .list-row__actions .btn { min-height: 28px; }
   .modal { width: 100%; }
   .op-banner__actions { width: 100%; }

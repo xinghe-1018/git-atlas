@@ -7,7 +7,7 @@ import type { CommitDetail, CommitFile, LogResult, BlameLine } from '@shared/typ
 import { api, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
 import { layoutGraph } from '../lib/graph';
-import { GraphCell, GRAPH_ROW_H } from '../components/CommitGraph';
+import { GraphCell, GRAPH_ROW_H, GRAPH_ROW_REFS_H } from '../components/CommitGraph';
 import { DiffView } from '../components/DiffView';
 import { PromptModal } from '../components/PromptModal';
 import { Modal } from '../components/Modal';
@@ -15,12 +15,13 @@ import { Menu } from '../components/Menu';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { Collapse, RefPill, CopyButton, StatAddDel, Spinner, EmptyState } from '../components/ui';
-import { relTime, fmtDate, fmtClock, fileBase, fileDir } from '../lib/format';
+import { fmtDate, fmtClock, fileBase, fileDir } from '../lib/format';
 import { useQuery } from '../lib/useQuery';
 import { buildQueryKey, isAbortError } from '../lib/query';
 import { VirtualList } from '../components/VirtualList';
 
 const PAGE = 60;
+const MAX_ROW_REFS = 4;
 
 interface Filters { ref: string; search: string; author: string; path: string }
 const EMPTY_FILTERS: Filters = { ref: 'all', search: '', author: '', path: '' };
@@ -445,35 +446,39 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
             <div className="hist-graph">
               {commits.map((c, i) => {
                 const row = graph.rows[i];
-                const prevDate = i > 0 ? commits[i - 1].date : null;
-                const showDate = c.date && (!prevDate || fmtDate(c.date) !== fmtDate(prevDate));
+                const isSel = selectedSha === c.sha;
+                const rowH = c.refs.length > 0 ? GRAPH_ROW_REFS_H : GRAPH_ROW_H;
+                const shownRefs = c.refs.length > MAX_ROW_REFS ? c.refs.slice(0, MAX_ROW_REFS) : c.refs;
+                const hiddenRefs = c.refs.slice(shownRefs.length);
                 return (
-                  <div key={c.sha}>
-                    {showDate && <div className="hist-date-sep"><span>{fmtDate(c.date)}</span></div>}
-                    <div
-                      className={'hist-row' + (selectedSha === c.sha ? ' is-selected' : '')}
-                      style={{ minHeight: GRAPH_ROW_H }}
-                      onClick={() => setSelectedSha(c.sha)}
-                      role="button" tabIndex={0}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
-                    >
-                      <div className="hist-row__graph" style={{ width: graphWidth, flex: '0 0 ' + graphWidth + 'px' }}>
-                        <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === headSha} selected={selectedSha === c.sha} />
+                  <div
+                    key={c.sha}
+                    className={'hist-row' + (c.refs.length > 0 ? ' has-refs' : '') + (isSel ? ' is-selected' : '')}
+                    style={{ height: rowH }}
+                    onClick={() => setSelectedSha(c.sha)}
+                    role="button" tabIndex={0} aria-current={isSel ? 'true' : undefined}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedSha(c.sha); } }}
+                  >
+                    <div className="hist-row__graph" style={{ width: graphWidth, flex: '0 0 ' + graphWidth + 'px' }}>
+                      <GraphCell row={row} laneCount={graph.laneCount} isHead={c.sha === headSha} selected={isSel} height={rowH} />
+                    </div>
+                    <div className="hist-row__body">
+                      {c.refs.length > 0 && (
+                        <div className="hist-row__refs">
+                          {shownRefs.map((r, j) => <RefPill key={j} r={r} />)}
+                          {hiddenRefs.length > 0 && (
+                            <span className="ref-pill ref-pill--other hist-row__more-refs" title={hiddenRefs.map((r) => r.name).join('\n')}>+{hiddenRefs.length}</span>
+                          )}
+                        </div>
+                      )}
+                      <div className="hist-row__subject">
+                        <span className="ellipsis" title={c.subject}>{c.subject}</span>
+                        {c.parents.length > 1 && <span className="badge badge--purple hist-merge" title={'合并提交，父提交：' + c.parents.map((p) => p.slice(0, 7)).join(' + ')}><GitCommit size={10} /> 合并</span>}
                       </div>
-                      <div className="hist-row__body">
-                        <div className="hist-row__top">
-                          <div className="hist-row__subject" title={c.subject}>
-                            {c.refs.length > 0 && <span className="hist-row__refs">{c.refs.map((r, j) => <RefPill key={j} r={r} />)}</span>}
-                            <span className="ellipsis">{c.subject}</span>
-                          </div>
-                        </div>
-                        <div className="hist-row__meta">
-                          <span className="hist-row__author" title={c.author.email}>{c.author.name}</span>
-                          <span className="hist-row__date" title={fmtDate(c.date) + ' ' + fmtClock(c.date)}>{relTime(c.date)}</span>
-                          <span className="sha">{c.shortSha}</span>
-                          {c.parents.length > 1 && <span className="badge badge--purple" title={'合并提交，父提交：' + c.parents.map((p) => p.slice(0, 7)).join(' + ')}><GitCommit size={10} /> 合并</span>}
-                          {selectedSha === c.sha && <span className="badge badge--muted badge-pop">已选中</span>}
-                        </div>
+                      <div className="hist-row__meta">
+                        <span className="hist-row__author" title={c.author.name + (c.author.email ? ' <' + c.author.email + '>' : '')}>{c.author.name}</span>
+                        <span className="hist-row__date" title={fmtDate(c.date) + ' ' + fmtClock(c.date)}>{fmtDate(c.date)}</span>
+                        <span className="sha">{c.shortSha}</span>
                       </div>
                     </div>
                   </div>
@@ -506,8 +511,8 @@ export default function HistoryView({ repo, info, revision, refresh, routeRef = 
                 <div className="detail__meta-item"><span className="k">父提交</span><span className="v">{detail.parents.length === 0 ? '（根提交）' : detail.parents.map((p) => <span key={p} className="mono" style={{ marginRight: 8 }}>{p.slice(0, 7)}</span>)}</span></div>
                 <div className="detail__meta-item"><span className="k">作者</span><span className="v">{detail.author.name} <span className="muted">&lt;{detail.author.email}&gt;</span></span></div>
                 <div className="detail__meta-item"><span className="k">提交者</span><span className="v">{detail.committer.name} <span className="muted">&lt;{detail.committer.email}&gt;</span></span></div>
-                <div className="detail__meta-item"><span className="k">作者时间</span><span className="v">{fmtDate(detail.date)} {fmtClock(detail.date)}</span></div>
-                <div className="detail__meta-item"><span className="k">提交时间</span><span className="v">{fmtDate(detail.commitDate)} {fmtClock(detail.commitDate)}</span></div>
+                <div className="detail__meta-item"><span className="k">作者时间</span><span className="v">{fmtDate(detail.date, false)} {fmtClock(detail.date)}</span></div>
+                <div className="detail__meta-item"><span className="k">提交时间</span><span className="v">{fmtDate(detail.commitDate, false)} {fmtClock(detail.commitDate)}</span></div>
               </div>
               <div className="detail__stats">
                 <span>{detail.stats.filesChanged} 个文件</span>
