@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlignJustify, ChevronDown, ChevronRight, Columns2, ListChecks, Minus, Plus } from 'lucide-react';
 import { Spinner } from './ui';
 import { ImageDiff } from './ImageDiff';
-import { diffWords, type WordPart } from '../lib/wordDiff';
+import { diffWords, wordPartsForSide, type WordPart } from '../lib/wordDiff';
 
 export interface HunkLine {
   kind: 'add' | 'del' | 'ctx' | 'nonewline';
@@ -390,8 +390,9 @@ export function DiffView(props: DiffViewProps) {
     const parts = wordPairs.get(lineKey(hi, ln.rawIndex));
     if (!parts) return ln.text;
     const keep = ln.kind === 'add' ? 'add' : 'del';
-    return parts.map((p, i) => {
-      if (p.type === 'same' || p.type === keep) return <span key={i}>{p.text}</span>;
+    // 每行只显示自己这一侧的文字：删除行不混入新增内容，新增行不混入被删内容。
+    return wordPartsForSide(parts, keep).map((p, i) => {
+      if (p.type === 'same') return <span key={i}>{p.text}</span>;
       return <span key={i} className={'wd wd--' + p.type}>{p.text}</span>;
     });
   };

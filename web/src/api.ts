@@ -142,6 +142,24 @@ export interface CompareFileResult {
   additions: number;
   deletions: number;
 }
+export interface ProjectCompareCommit { sha: string; shortSha: string; subject: string; author: { name: string; email: string }; date: string }
+export interface ProjectCompareSide { ref: string; sha: string; branch: string; detached?: boolean; commit: ProjectCompareCommit | null }
+export interface ProjectCompareResult {
+  repo: string;
+  local: ProjectCompareSide;
+  cloud: ProjectCompareSide & { remote: string };
+  remotes: RemoteInfo[];
+  branches: string[];
+  ahead: import('@shared/types').CommitSummary[];
+  behind: import('@shared/types').CommitSummary[];
+  files: CompareFileEntry[];
+  patch: string;
+  binary: boolean;
+  stats: { files: number; additions: number; deletions: number; ahead: number; behind: number };
+  fetched: boolean;
+  fetchError: string | null;
+  checkedAt: string;
+}
 export interface GrepMatch { path: string; line: number; text: string }
 export interface GrepResult { query: string; ref: string | null; matches: GrepMatch[]; truncated: boolean }
 export interface SigningInfo { configured: boolean; enabled: boolean; format: string; key: string }
@@ -247,6 +265,8 @@ export const api = {
     get<CompareResult>('/api/history/compare', { repo, base, head, mode }, signal),
   compareFile: (repo: string, base: string, head: string, path: string, mode: 'branch' | 'commit' = 'branch', signal?: AbortSignal) =>
     get<CompareFileResult>('/api/history/compare-file', { repo, base, head, path, mode }, signal),
+  projectCompare: (repo: string, input: { remote?: string; branch?: string; fetch?: boolean } = {}) =>
+    get<ProjectCompareResult>('/api/project-compare', { repo, remote: input.remote, branch: input.branch, fetch: input.fetch === false ? 0 : 1 }),
   grep: (repo: string, query: string, ref?: string, signal?: AbortSignal) =>
     get<GrepResult>('/api/history/grep', { repo, query, ref }, signal),
   blobUrl: (repo: string, sha: string, path: string) => '/api/history/blob?' + qs({ repo, sha, path }),

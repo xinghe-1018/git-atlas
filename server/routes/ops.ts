@@ -5,6 +5,7 @@ import { runAction } from '../git/actions.ts';
 import { compareRefs, compareFile, grepHistory } from '../git/compare.ts';
 import { getSigningInfo, setSigningInfo } from '../git/signing.ts';
 import { getBlob } from '../git/history.ts';
+import { projectCompare } from '../git/project-compare.ts';
 
 function postBody(req: express.Request): Record<string, unknown> {
   const b = req.body;
@@ -103,6 +104,12 @@ export function registerOpsRoutes(app: express.Express): void {
     res.json(await ops.cleanPreview(repo, raw === '1' || raw === 'true'));
   });
   app.post('/api/advanced/clean', async (req, res) => { res.json(await act(req, 'clean')); });
+
+  // ---------- project compare (local vs cloud) ----------
+  app.get('/api/project-compare', async (req, res) => {
+    const repo = await getRepo(req);
+    res.json(await projectCompare(repo, { remote: req.query.remote, branch: req.query.branch, fetch: req.query.fetch }));
+  });
 
   // ---------- reflog ----------
   app.get('/api/reflog', async (req, res) => { res.json(await ops.listReflog(await getRepo(req), { limit: req.query.limit })); });

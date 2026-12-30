@@ -31,9 +31,8 @@ import { RepoRegistry } from '../server/git/repo-registry.ts';
 import { RepoCatalog } from '../server/git/catalog.ts';
 import { RepoDiscoveryService } from '../server/git/discovery-service.ts';
 
-// 临时夹具落 E:/git-atlas-data/tmp（系统目录规则允许），不可用时退回用户主目录非 AppData 路径。
-const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP
-  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : path.join(os.homedir(), '.git-atlas-test-tmp'));
+// 临时夹具默认落用户主目录下的非 AppData 路径（可用 GIT_ATLAS_TEST_TMP 覆盖）。
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || path.join(os.homedir(), '.git-atlas-test-tmp');
 fs.mkdirSync(TMP_BASE, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(TMP_BASE, 'git-atlas-phase3-test-'));
 const SAVED_ENV = {

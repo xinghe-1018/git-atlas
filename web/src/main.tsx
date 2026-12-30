@@ -6,6 +6,7 @@ import './views.css';
 import './workbench.css';
 import './simple.css';
 import './insights.css';
+import './project-compare.css';
 import './quick-switcher.css';
 
 createRoot(document.getElementById('root')!).render(

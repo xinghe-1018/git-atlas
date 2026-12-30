@@ -3,6 +3,7 @@ import {
   GitBranch, GitCommitHorizontal, GitMerge, Cloud, Tags, Archive, Wrench, ScrollText, RefreshCw,
   Sun, Moon, FolderGit2, ChevronDown, PenLine, AlertTriangle, FlaskConical, FolderOpen, Menu as MenuIcon,
   Sparkles, Activity, Undo2, Settings, ArrowDownToLine,
+  GitCompareArrows,
 } from 'lucide-react';
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from './api';
@@ -36,12 +37,14 @@ const ConflictsView = lazy(() => import('./views/ConflictsView'));
 const ToolsView = lazy(() => import('./views/ToolsView'));
 const JournalView = lazy(() => import('./views/JournalView'));
 const InsightsView = lazy(() => import('./views/InsightsView').then((m) => ({ default: m.InsightsView })));
+const ProjectCompareView = lazy(() => import('./views/ProjectCompareView').then((m) => ({ default: m.ProjectCompareView })));
 const ComparePanel = lazy(() => import('./components/ComparePanel').then((m) => ({ default: m.ComparePanel })));
 
 const VIEW_META: Record<ViewKey, { title: string }> = {
   working: { title: '工作台' },
   history: { title: '提交历史' },
   insights: { title: '项目数据' },
+  'project-compare': { title: '项目对比' },
   branches: { title: '分支' },
   remotes: { title: '远程仓库' },
   tags: { title: '标签' },
@@ -105,6 +108,8 @@ function Shell() {
   const autoFetchingRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const repoRef = useRef<string | null>(null);
   repoRef.current = repo;
@@ -155,7 +160,7 @@ function Shell() {
   // later state changes push one history entry. No-ops when the hash already matches, so no loops.
   useEffect(() => {
     if (booting || bootError) return;
-    const effectiveView: ViewKey | null = !repo ? null : mode === 'pro' ? view : view === 'insights' ? 'insights' : null;
+    const effectiveView: ViewKey | null = !repo ? null : mode === 'pro' ? view : view === 'insights' || view === 'project-compare' ? view : null;
     const keepHistoryQuery = Boolean(repo) && mode === 'pro' && view === 'history';
     const route: AppRoute = {
       mode,
@@ -532,7 +537,8 @@ function Shell() {
   };
 
   const openRepo = useCallback((next: RepoInfo, nextStatus?: WorktreeStatus | null, opts?: { insights?: boolean }) => {
-    const targetView: ViewKey | null = opts?.insights ? 'insights' : null;
+    const keepCompare = modeRef.current === 'simple' && viewRef.current === 'project-compare' && !(nextStatus?.counts.conflicted ?? 0);
+    const targetView: ViewKey | null = opts?.insights ? 'insights' : keepCompare ? 'project-compare' : null;
     withViewTransition('view', () => {
       contentRef.current?.scrollTo(0, 0);
       // 带着未解决冲突的仓库直接落到冲突解决页；GitHub 导入完成落到项目数据；其余落到提交历史。
@@ -578,7 +584,7 @@ function Shell() {
   // Command palette view jumps: in simple mode only 工作台 / 项目数据 are addressable tabs.
   const navigateFromPalette = useCallback((v: ViewKey) => {
     if (modeRef.current === 'simple') {
-      setView(v === 'insights' ? 'insights' : 'working');
+      setView(v === 'insights' || v === 'project-compare' ? v : 'working');
       return;
     }
     navigate(v);
@@ -602,6 +608,7 @@ function Shell() {
         { key: 'working' as ViewKey, label: '工作台', icon: <PenLine size={15} />, badge: conflicted > 0 ? { text: String(conflicted), cls: 'nav-item__badge--warn' } : dirty > 0 ? { text: String(dirty), cls: '' } : null },
         { key: 'history' as ViewKey, label: '提交历史', icon: <GitCommitHorizontal size={15} />, badge: null },
         { key: 'insights' as ViewKey, label: '项目数据', icon: <Activity size={15} />, badge: null },
+        { key: 'project-compare' as ViewKey, label: '项目对比', icon: <GitCompareArrows size={15} />, badge: null },
         { key: 'branches' as ViewKey, label: '分支', icon: <GitBranch size={15} />, badge: info && info.branchCount > 0 ? { text: String(info.branchCount), cls: '' } : null },
         { key: 'remotes' as ViewKey, label: '远程', icon: <Cloud size={15} />, badge: info && (info.ahead > 0 || info.behind > 0) ? { text: (info.ahead > 0 ? '↑' + info.ahead + ' ' : '') + (info.behind > 0 ? '↓' + info.behind : ''), cls: 'nav-item__badge--info' } : null },
         { key: 'tags' as ViewKey, label: '标签', icon: <Tags size={15} />, badge: info && info.tagCount > 0 ? { text: String(info.tagCount), cls: '' } : null },
@@ -629,7 +636,7 @@ function Shell() {
       focus={switcherFocus}
       currentRepo={repo}
       mode={mode}
-      currentView={mode === 'pro' ? view : view === 'insights' ? 'insights' : 'working'}
+      currentView={mode === 'pro' ? view : view === 'insights' || view === 'project-compare' ? view : 'working'}
       onClose={closeSwitcher}
       onOpened={openFromSwitcher}
       onNavigate={navigateFromPalette}
@@ -698,6 +705,8 @@ function Shell() {
           onInsightsConsumed={() => setInsightsFor(null)}
           insightsOpen={view === 'insights'}
           onInsightsChange={(open) => setView(open ? 'insights' : 'working')}
+          projectCompareOpen={view === 'project-compare'}
+          onProjectCompareChange={(open) => setView(open ? 'project-compare' : 'working')}
         />
         <SettingsHost repo={repo} info={info} onRefresh={refresh} />
         <ShortcutsHost />
@@ -911,6 +920,7 @@ function Shell() {
                 {view === 'working' && <WorkingView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
                 {view === 'history' && <HistoryView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} routeRef={routeQuery.ref} routePath={routeQuery.path} onRouteQuery={updateHistoryRoute} />}
                 {view === 'insights' && <InsightsView key={repo} repo={repo} revision={revision} />}
+                {view === 'project-compare' && <ProjectCompareView key={repo} repo={repo} info={info} dirty={status ? status.counts.staged + status.counts.unstaged + status.counts.untracked : 0} revision={revision} onOpenRemotes={() => navigate('remotes')} />}
                 {view === 'branches' && <BranchesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
                 {view === 'remotes' && <RemotesView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}
                 {view === 'tags' && <TagsView key={repo} repo={repo} info={info} status={status} revision={revision} refresh={refresh} navigate={navigate} />}

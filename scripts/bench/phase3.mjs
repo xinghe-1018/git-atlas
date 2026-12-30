@@ -50,8 +50,7 @@ const SCAN_GROUPS = Math.max(2, Math.trunc(Number(arg('scan-groups', '20')) || 2
 const SCAN_SUBDIRS = Math.max(2, Math.trunc(Number(arg('scan-subdirs', '20')) || 20));
 const JSON_OUT = process.argv.includes('--json');
 
-const BASE = process.env.GIT_ATLAS_TEST_TMP
-  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : os.tmpdir());
+const BASE = process.env.GIT_ATLAS_TEST_TMP || os.tmpdir();
 fs.mkdirSync(BASE, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(BASE, 'git-atlas-phase3-bench-'));
 

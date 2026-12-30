@@ -20,12 +20,8 @@ import {
 } from '../server/git/scanner.ts';
 import { HttpError } from '../server/errors.ts';
 
-// 临时夹具落 E:/git-atlas-data/tmp（不碰真实仓库与 ~/.git-atlas）；不可用时退回 OS tmp。
-const PREFERRED_TMP = path.resolve('E:/git-atlas-data/tmp');
-const TMP_BASE = (() => {
-  try { if (fs.statSync(PREFERRED_TMP).isDirectory()) return PREFERRED_TMP; } catch { /* fall through */ }
-  return os.tmpdir();
-})();
+// 临时夹具落用户主目录非 AppData 路径（不碰真实仓库与 ~/.git-atlas；可用 GIT_ATLAS_TEST_TMP 覆盖）。
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || path.join(os.homedir(), '.git-atlas-test-tmp');
 
 const tempDirs: string[] = [];
 const tempLinks: string[] = [];
@@ -455,7 +451,7 @@ test('validateScanRoot: ROOT_NOT_ALLOWED for UNC/device/drive-root/system dirs a
     if (fs.existsSync('C:\\Windows')) assertRootError('C:\\Windows', 'ROOT_NOT_ALLOWED');
     if (fs.existsSync('C:\\Windows\\System32')) assertRootError('C:\\Windows\\System32', 'ROOT_NOT_ALLOWED');
     if (fs.existsSync('C:\\ProgramData')) assertRootError('C:\\ProgramData', 'ROOT_NOT_ALLOWED');
-    // 不要用 os.tmpdir()：测试 harness 可能把 TMPDIR 指到 E:/git-atlas-data/tmp（可扫描）；这里固定拒绝 AppData 段。
+    // 不要用 os.tmpdir()：测试 harness 可能把 TMPDIR 指到可扫描目录；这里固定拒绝 AppData 段。
     const appData = path.join(os.homedir(), 'AppData', 'Local');
     if (fs.existsSync(appData)) assertRootError(appData, 'ROOT_NOT_ALLOWED');
   } else if (process.platform === 'darwin') {

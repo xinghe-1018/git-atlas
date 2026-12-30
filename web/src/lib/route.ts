@@ -11,7 +11,7 @@ export interface AppRoute {
 }
 
 export const VIEW_KEYS: readonly ViewKey[] = [
-  'working', 'history', 'insights', 'branches', 'remotes',
+  'working', 'history', 'insights', 'project-compare', 'branches', 'remotes',
   'tags', 'stash', 'conflicts', 'tools', 'journal',
 ];
 

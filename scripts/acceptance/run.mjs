@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// GitAtlas backend acceptance suite (canonical contract: docs/research/05-server-design.md section 6).
+// GitAtlas backend acceptance suite (canonical contract: docs/API.md).
 // Independent, zero-dependency (Node >= 20, git CLI). Uses a temp GIT_ATLAS_HOME + isolated HOME/git config,
 // spawns a real server on a free port with PORT + GIT_ATLAS_HOME, never touches port 3210 or ~/.git-atlas.
 //
@@ -20,7 +20,7 @@ const REAL_STATE = path.join(os.homedir(), '.git-atlas');
 const KEEP = process.argv.includes('--keep') || process.env.ACCEPT_KEEP === '1';
 const SKIP_BIG = process.env.ACCEPT_SKIP_BIG === '1';
 const ONLY = (process.env.ACCEPT_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
-const TMP_BASE = process.platform === 'win32' && fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : os.tmpdir();
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || os.tmpdir();
 const AUTO_MSG_RE = /^保存修改 · \d{1,2}月\d{1,2}日 \d{2}:\d{2}$/;
 
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));

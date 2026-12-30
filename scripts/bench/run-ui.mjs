@@ -10,7 +10,7 @@ import { forgetRecent, getFreePort, median, parseArgs, round, sleep, startBenchS
 const args = parseArgs();
 const runs = Math.max(1, Number(args.runs || 3));
 const tag = String(args.tag || 'baseline');
-const outFile = path.resolve(REPO_ROOT, String(args.out || 'docs/bench/ui-baseline.json'));
+const outFile = path.resolve(REPO_ROOT, String(args.out || '.out/bench/ui-baseline.json'));
 const fix = ensureFixtures({ dir: args.dir, force: Boolean(args.force) });
 const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const PROFILE_A = path.join(fix.dir, 'edge-profile-ui-a');

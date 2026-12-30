@@ -2,7 +2,7 @@
 
 > 把 Git 的日常流程变成看得见、点得动的图形界面：提交图、工作区暂存、分支 / 远程 / 标签 / 储藏、三方冲突解决、交互式变基，以及 worktree、子模块、bisect、reflog 等高级工具。
 
-![提交历史与可视化提交图](docs/screenshots/history.png)
+![极简模式工作台：状态、单行保存与版本时间线](docs/screenshots/workbench.png)
 
 GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调用系统 `git` 命令并把结果结构化，前端（React + Vite）用深色为主、暖炭黑 × 余烬橙的 Atlas Ember 界面呈现（另附暖纸浅色主题）。它不替代 Git，也不碰 `.git` 内部对象格式——所有操作都是真实执行的 Git 命令，并且每一次调用都会写入可审计的**操作日志**。
 
@@ -14,6 +14,7 @@ GitAtlas 是一个本地 Web 应用：后端（Express + TypeScript）直接调�
 | 仓库管理 | 本机仓库目录：最近打开 + 固定 + 自动扫描发现（默认目录、可过滤、可取消）合并在一个列表里；支持全盘扫描（所有磁盘根，扫描中实时逐行显示新发现的仓库）；`Ctrl+K` 快速切换项目；打开本机已有仓库（路径输入 + 目录树浏览，自动标记 Git 仓库）、`git init` 新建、`git clone` 克隆；每 12 秒自动刷新状态，也可手动刷新 |
 | GitHub 导入 | 用个人访问令牌登录 GitHub（`repo` 权限），列出 / 搜索账号可见仓库，点一行直接克隆到 `~/GitAtlas/<repo>` 并打开，同时自动进入「项目数据」；登录后 fetch / pull / push 等自动带上仅对 `github.com` 生效的认证；git 网络操作自动走 Windows 系统代理（或已有 `HTTPS_PROXY` 等环境变量）；令牌只保存在本机状态目录，不写进仓库配置、URL 或操作日志 |
 | 项目数据 | 每个仓库的全局仪表盘（极简顶栏的脉冲图标 / 「更多 → 项目数据」，专业模式侧栏「项目数据」）：Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI；近 52 周提交与代码增删图；语言构成、贡献者、Issue 与 PR 开闭、发布版本、分支、标签、最近提交。GitHub 数据与本机 Git 统计合并展示；根 `package.json` 声明公开 npm 包时额外展示 npm 近 7 天 / 近 30 天 / 昨日下载量与近 30 天每日柱状图（`private` 或未发布不显示）；未连 GitHub 或部分接口失败时自动降级到本地数据 |
+| 项目对比 | 对比本地项目与云端同名项目（优先当前仓库的远端，其次自动匹配同 URL / 同名远端）：结论卡（一致 / 云端领先 / 本地领先 / 已分叉）、分支与提交对比、云端与本地工作区文件差异（新增 / 删除 / 修改 / 大小）；极简模式顶栏图标与「更多 → 项目对比」可直接进入，未连接云端时可一键去连接远端 |
 | 工作台 | 冲突 / 已暂存 / 更改 / 未跟踪分组；单文件暂存 / 取消暂存 / 丢弃；**逐 hunk 暂存与取消暂存**；提交（支持 `--amend`、`--signoff`、`--allow-empty`、`--no-verify`，`Ctrl+Enter` 提交）；未跟踪文件清理；diff 预览 |
 | 提交历史 | 可视化提交图（多泳道、合并环、HEAD / 分支 / 远程 / 标签引用徽章）；按消息、作者、路径、引用筛选；提交详情与文件 diff；**行级追溯（Blame）**；从任意提交新建分支 / 打标签 / cherry-pick / revert / reset（soft / mixed / hard） |
 | 分支 | 本地 / 远程分支列表；新建并检出、检出、重命名、删除（强制删除确认）；合并（`--no-ff`、`--squash`、自定义提交信息）；变基到指定分支 |
@@ -72,30 +73,6 @@ pnpm dev
 
 令牌只保存在状态目录的 `credentials.json`（接口响应、仓库 `.git/config`、远程 URL 与操作日志都不会出现令牌）；在弹窗里点「退出登录」即删除本机保存的令牌。本机只在登录时把令牌发送给 GitHub API，默认使用 `https://api.github.com`。
 
-## 截图
-
-| 工作台：逐块暂存与提交 | 冲突解决：三方对照与策略 |
-| --- | --- |
-| ![工作台](docs/screenshots/working.png) | ![冲突解决](docs/screenshots/conflicts.png) |
-| **分支管理** | **远程同步** |
-| ![分支](docs/screenshots/branches.png) | ![远程](docs/screenshots/remotes.png) |
-| **储藏列表与预览** | **引用日志** |
-| ![储藏](docs/screenshots/stash.png) | ![高级工具](docs/screenshots/tools-reflog.png) |
-
-![操作日志](docs/screenshots/journal.png)
-
-浅色主题（暖纸 × 焦橙）：
-
-| 提交历史 | 工作台 |
-| --- | --- |
-| ![浅色历史](docs/screenshots/light-history.png) | ![浅色工作台](docs/screenshots/light-working.png) |
-
-移动端（390×844，侧栏收起为抽屉；截图由 Headless Edge 在 2× DPR 下实测生成）：
-
-| 提交历史 | 抽屉导航 | 工作台 | 高级工具 |
-| --- | --- | --- | --- |
-| ![移动端历史](docs/screenshots/mobile-history.png) | ![移动端抽屉](docs/screenshots/mobile-drawer.png) | ![移动端工作台](docs/screenshots/mobile-working.png) | ![移动端工具](docs/screenshots/mobile-tools.png) |
-
 ## 动效与响应式
 
 - **统一的节奏令牌**：所有过渡共用 `styles.css` 顶部的 `--dur-1..4` 与一条主曲线 `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`，抽屉使用 `--ease-sheet`；动效只作用于 `transform` / `opacity` / 颜色等可被合成器加速的属性，按压反馈为 0.97 缩放，进入/离开有明确因果（菜单从触发器方向展开，面板从右侧轻推入）。
@@ -133,7 +110,8 @@ git-atlas/
 │  │  ├─ github.ts          # GitHub 登录、仓库列表/搜索、导入（克隆并打开）
 │  │  ├─ github-auth.ts     # 本机凭据存储与仅对 github.com 生效的 git 认证环境
 │  │  ├─ proxy.ts           # 代理解析：环境变量优先，其次 Windows 系统代理（WinINET）
-│  │  └─ insights.ts        # 项目数据：本地 git 统计 + GitHub API 统计与 60s 缓存
+│  │  ├─ insights.ts        # 项目数据：本地 git 统计 + GitHub API 统计与 60s 缓存
+│  │  └─ project-compare.ts # 项目对比：本地与云端分支 / 提交 / 工作区文件差异
 │  ├─ routes/core.ts       # /api/repos /worktree /history /branches /tags…
 │  ├─ routes/ops.ts        # /api/ops /remotes /tags /stash /conflicts /advanced…
 │  ├─ routes/repos.ts      # /api/repos/catalog /pin /unpin /scan…
@@ -149,16 +127,16 @@ git-atlas/
 │     ├─ App.tsx           # 应用外壳：仓库切换、导航、轮询、主题、操作横幅
 │     ├─ api.ts            # 类型化 API 客户端
 │     ├─ components/       # 提交图、Diff 视图、弹窗、确认框、Toast、RepoModal、QuickSwitcher、RepoCatalogPanel、ErrorBoundary、VirtualList…
-│     ├─ views/            # 专业模式各视图 + InsightsView（项目数据）+ simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / GithubImportModal / 弹窗）
+│     ├─ views/            # 专业模式各视图 + InsightsView（项目数据）+ ProjectCompareView（项目对比）+ simple/ 极简工作台（App / Welcome / Composer / Timeline / ConflictPanel / BranchPanel / GithubImportModal / 弹窗）
 │     ├─ lib/              # 提交图布局算法、格式化工具、QueryClient/useQuery（SWR 缓存）、hash 路由
 │     ├─ styles.css        # 设计令牌、布局、通用组件样式
 │     ├─ views.css         # 各视图专有样式
 │     ├─ simple.css        # 极简工作台（紧凑单屏）样式
 │     └─ catalog.css / quick-switcher.css / insights.css # 仓库目录面板、快速切换与项目数据样式
-├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save / github / proxy / insights / actions / phase3 / query / security / catalog-perf
-├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标
+├─ tests/                  # node:test 测试：core / ops / graph / scanner / repos / save / github / proxy / insights / project-compare / actions / phase3 / query / security / catalog-perf 等
+├─ scripts/bench/          # 可重复基准：夹具、API 延迟/进程/载荷、无头 Edge UI 指标（输出到 .out/bench）
 ├─ scripts/acceptance/     # 端到端验收脚本（真实 HTTP + 临时仓库，67 项检查）
-└─ docs/                   # API 参考、体验升级大纲、调研文档（docs/research）、基准基线与原始数据
+└─ docs/                   # API 参考、功能契约与界面截图
 ```
 
 ## 设计与安全边界
@@ -194,6 +172,7 @@ pnpm verify        # typecheck + build + 全量测试
 - `tests/actions.test.ts`：动作注册表元数据一致性、前置条件 STALE_STATE、clientRequestId 幂等、oplog 持久化/脱敏/WIP 救援、15+ 动作撤销矩阵与 NOT_UNDOABLE、`undo-last` 动作。
 - `tests/phase3.test.ts`：cat-file 持久进程池（读取、并发、崩溃重启、退出清理）、commit-graph 检测、增量扫描指纹缓存与回退、游标分页与历史索引。
 - `tests/query.test.ts`：QueryClient SWR 缓存、去重、防乱序、AbortController、LRU 淘汰与失效；hash 路由解析与格式化。
+- `tests/project-compare.test.ts`：项目对比（本地 / 云端同名远端解析、分支与提交比较、工作区文件差异、未连接云端与空差异）；`tests/word-diff.test.ts`：词级差异分段与替换两侧文本拆分。
 
 完整跑完约需 2–3 分钟（ops / save 测试会真实执行多次克隆、推送、合并与 rebase）。仓库目录与扫描相关测试使用临时 `GIT_ATLAS_HOME`，不会污染真实的最近列表。
 
@@ -204,25 +183,20 @@ node scripts/acceptance/run.mjs    # 67 项：启动与目录、扫描发现、p
 # 只跑某组：ACCEPT_ONLY=SCAN-,SAVE- node scripts/acceptance/run.mjs；保留临时夹具加 --keep
 ```
 
-## 基准与体验升级
+## 性能与基准
 
-准备阶段已完成可重复的性能基准与改造前基线，详见 [体验升级大纲](docs/EXPERIENCE-UPGRADE.md) 与 [基准与改造前基线](docs/bench/BASELINE.md)：
+性能改造已落地：只读查询缓存（`GET /api/cache/stats` 可观测）、游标分页、只读 commit-graph 检测、`git cat-file` 进程池（`GIT_ATLAS_CATFILE=1` 启用）、无头 Edge UI 指标与基准脚本可重复运行。接口细节见 [docs/API.md](docs/API.md)。
 
 ```bash
 pnpm bench:fixtures   # 首次生成夹具（仓库下 .out/bench，可用 GITATLAS_BENCH_DIR 覆盖；--force 重置）
-pnpm bench:api        # API 延迟 / 载荷 / git 进程数 → docs/bench/api-baseline.json
-pnpm bench:ui         # 无头 Edge：启动、10k diff、5k blame、刷新 → docs/bench/ui-baseline.json
+pnpm bench:api        # API 延迟 / 载荷 / git 进程数 → .out/bench/api-baseline.json
+pnpm bench:ui         # 无头 Edge：启动、10k diff、5k blame、刷新 → .out/bench/ui-baseline.json
 pnpm bench            # 依次运行 API 与 UI 基准
 ```
 
 - API 基准跑两遍：独立服务测 5 次中位数延迟与响应体；另一个带 `GIT_TRACE2_EVENT` 的服务只统计每个请求实际启动的 git 进程数。
 - UI 基准用 CDP 驱动真实构建产物，记录等待、DOM 节点数、同源请求、longtask 与 git 进程数；大 diff / blame 走真实点击路径。
-- 当前基线中最突出的问题：启动 65 个 git 进程、刷新 67 个（`repo/info` / `worktree/status` 各重复两次）、提交详情 462KB 含未使用 diff、journal 300 条 635KB、10k 行 diff 50,970 个 DOM 节点、5k 行 blame 30,311 个 DOM 节点。
 - 基准脚本结束时会把临时夹具仓库从 3210 日常服务的“最近仓库”里移除，不影响现有工作区。
-
-## 性能与体验升级实施状态
-
-- 实施状态与验收记录见 [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md)；接口细节见 [docs/API.md](docs/API.md)。
 - 写操作统一走 `POST /api/actions/:id`；操作记录在 `GET /api/oplog`，可撤销动作经 `POST /api/oplog/undo` 或 `undo-last` 回滚（已推送的保存、合并/变基等涉及重写历史的动作按撤销矩阵拒绝）。
 - 前端用 hash 路由保存当前模式/仓库/视图，支持刷新恢复与前进后退；`Ctrl+K` 命令面板可切换项目、跳转视图、执行动作。
 - 提交历史与差异查询有服务端只读缓存（`GET /api/cache/stats` 可观测）与游标分页；blame 在前端按行虚拟化。
@@ -242,9 +216,10 @@ pnpm bench            # 依次运行 API 与 UI 基准
 ## 文档
 
 - `docs/API.md`：后端 HTTP 接口说明；实际字段与路由以 `shared/types.ts`、`server/routes/*.ts` 为准（如 reflog 实际端点为 `GET /api/reflog`）。
-- `docs/EXPERIENCE-UPGRADE.md`：按 8 条体验原则与第一性原理制定的 P0 / P1 / P2 升级大纲、验收线与风险对策。
-- `docs/bench/BASELINE.md`：基准夹具、方法、改造前数据、与上一轮审查的差异说明及改造目标；原始数据在 `docs/bench/*-baseline.json`。
+- `docs/FEATURE-CONTRACT.md`：工作台、对比、文件编辑、设置、LFS 等新增接口的字段与行为契约。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 xinghe-1018
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+本项目采用 [MITNC-1.1](LICENSE)（MIT + No Capture License，source-available，非 OSI 开源）：保留 MIT 的使用、修改与分发权利，同时对「Excluded Party」排除授权——即对公众限制合法研究、或仅向受限群体提供前沿能力而内部保留不受限模型的通用 AI 实体——并保留对其的文本与数据挖掘权利。© 2026 xinghe-1018。许可文本来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)（created by [@lotar_vk](https://x.com/lotar_vk)）。

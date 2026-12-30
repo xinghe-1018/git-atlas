@@ -110,6 +110,11 @@ export function diffWords(oldText: string, newText: string): WordPart[] {
   return out;
 }
 
+/** Keep only the spans that belong on one side's diff line (shared text + that side's edits). */
+export function wordPartsForSide(parts: WordPart[], side: 'add' | 'del'): WordPart[] {
+  return parts.filter((p) => p.type === 'same' || p.type === side);
+}
+
 /** Concatenate the old/new sides of a word diff (handy for tests and sanity checks). */
 export function joinWordDiff(parts: WordPart[]): { oldText: string; newText: string } {
   let oldText = '';

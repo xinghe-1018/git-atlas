@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
-  Activity, AlertTriangle, Archive, ChevronRight, Cloud, FileText, FolderGit2, GitBranch, GitCommitHorizontal,
+  Activity, AlertTriangle, Archive, ChevronRight, Cloud, FileText, FolderGit2, GitBranch, GitCommitHorizontal, GitCompareArrows,
   Keyboard, Loader2, Moon, Play, RefreshCw, ScrollText, Search, Settings, Sparkles, Star, Sun, Tag, Wrench, X,
 } from 'lucide-react';
 import type { BranchInfo, CatalogEntry, CommitSummary, RepoInfo, TagInfo, WorktreeStatus } from '@shared/types';
@@ -45,11 +45,13 @@ export const PRO_PALETTE_VIEWS: readonly PaletteView[] = [
   { key: 'view-tools', view: 'tools', label: '高级工具', icon: Wrench },
   { key: 'view-journal', view: 'journal', label: '操作日志', icon: ScrollText },
   { key: 'view-insights', view: 'insights', label: '项目数据', icon: Activity },
+  { key: 'view-project-compare', view: 'project-compare', label: '项目对比', icon: GitCompareArrows },
 ];
 
 export const SIMPLE_PALETTE_VIEWS: readonly PaletteView[] = [
   { key: 'view-simple-working', view: 'working', label: '工作台', icon: Sparkles },
   { key: 'view-simple-insights', view: 'insights', label: '项目数据', icon: Activity },
+  { key: 'view-simple-project-compare', view: 'project-compare', label: '项目对比', icon: GitCompareArrows },
 ];
 
 /** Safe low-risk subset exposed in simple mode (registered backend ids only). */

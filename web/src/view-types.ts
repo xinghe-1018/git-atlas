@@ -1,6 +1,6 @@
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 
-export type ViewKey = 'working' | 'history' | 'insights' | 'branches' | 'remotes' | 'tags' | 'stash' | 'conflicts' | 'tools' | 'journal';
+export type ViewKey = 'working' | 'history' | 'insights' | 'project-compare' | 'branches' | 'remotes' | 'tags' | 'stash' | 'conflicts' | 'tools' | 'journal';
 
 export interface ViewProps {
   repo: string;

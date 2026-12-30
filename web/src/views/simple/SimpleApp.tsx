@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'rea
 import type { RepoInfo, WorktreeStatus } from '@shared/types';
 import {
   Activity, AlertTriangle, Archive, ArrowDownToLine, Check, CheckCircle2, ChevronDown, CloudUpload, FilePenLine,
-  FolderOpen, GitBranch, Loader2, MoreHorizontal, RefreshCw, ScrollText, Settings, Sparkles, Tag, Wrench,
+  FolderOpen, GitBranch, GitCompareArrows, Loader2, MoreHorizontal, RefreshCw, ScrollText, Settings, Sparkles, Tag, Wrench,
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ViewKey } from '../../view-types';
@@ -21,6 +21,7 @@ import { operationWord, plainError, type PlainError, type SimpleViewProps } from
 import { clearCommitDraft, loadCommitDraft, saveCommitDraft } from '../../lib/drafts';
 
 const InsightsView = lazy(() => import('../InsightsView').then((m) => ({ default: m.InsightsView })));
+const ProjectCompareView = lazy(() => import('../ProjectCompareView').then((m) => ({ default: m.ProjectCompareView })));
 // 版本对比面板由 fe-history 提供，首次打开时按需加载。
 const ComparePanel = lazy(() => import('../../components/ComparePanel').then((m) => ({ default: m.ComparePanel })));
 
@@ -28,7 +29,7 @@ interface CompareRequest { repo: string; base: string; head: string; mode: 'bran
 
 interface Notice { text: string; tone: 'ok' | 'warn' }
 
-export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, initialInsights, onInsightsConsumed, insightsOpen: insightsControlled, onInsightsChange }: {
+export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, initialInsights, onInsightsConsumed, insightsOpen: insightsControlled, onInsightsChange, projectCompareOpen: projectCompareControlled, onProjectCompareChange }: {
   repo: string;
   info: RepoInfo;
   status: WorktreeStatus | null;
@@ -41,6 +42,8 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   /** Controlled by the URL route when provided; local state remains the fallback. */
   insightsOpen?: boolean;
   onInsightsChange?: (open: boolean) => void;
+  projectCompareOpen?: boolean;
+  onProjectCompareChange?: (open: boolean) => void;
 }) {
   const [branchOpen, setBranchOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -56,6 +59,12 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   const setInsightsOpen = (open: boolean) => {
     setLocalInsights(open);
     onInsightsChange?.(open);
+  };
+  const [localProjectCompare, setLocalProjectCompare] = useState(false);
+  const projectCompareOpen = projectCompareControlled ?? localProjectCompare;
+  const setProjectCompareOpen = (open: boolean) => {
+    setLocalProjectCompare(open);
+    onProjectCompareChange?.(open);
   };
   const refreshTimer = useRef<number | null>(null);
   const draftScopeRef = useRef(repo + '\0' + (info.branch || ''));
@@ -116,7 +125,15 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
   function openInsights() {
     setError(null);
     setNotice(null);
+    if (projectCompareOpen) setProjectCompareOpen(false);
     setInsightsOpen(true);
+  }
+
+  function openProjectCompare() {
+    setError(null);
+    setNotice(null);
+    if (insightsOpen) setInsightsOpen(false);
+    setProjectCompareOpen(true);
   }
 
   function showNotice(text: string, tone: 'ok' | 'warn' = 'ok') {
@@ -331,12 +348,23 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
             >
               <Activity size={15} />
             </button>
+            <button
+              type="button"
+              className={`sm-icon-btn${projectCompareOpen ? ' sm-icon-btn--active' : ''}`}
+              onClick={() => { if (projectCompareOpen) setProjectCompareOpen(false); else openProjectCompare(); }}
+              aria-label={projectCompareOpen ? '返回工作台' : '项目对比'}
+              aria-pressed={projectCompareOpen}
+              title={projectCompareOpen ? '返回工作台' : '项目对比'}
+            >
+              <GitCompareArrows size={15} />
+            </button>
             <Menu
               align="right"
               label="更多"
               trigger={<MoreHorizontal size={16} />}
               items={[
                 { label: '项目数据', icon: <Activity size={14} />, onClick: openInsights },
+                { label: '项目对比', icon: <GitCompareArrows size={14} />, onClick: openProjectCompare },
                 { label: '打开另一个项目', icon: <FolderOpen size={14} />, onClick: openSwitcher },
                 'sep',
                 { label: '切换分支', icon: <GitBranch size={14} />, disabled: branchLocked, onClick: () => setBranchOpen(true) },
@@ -357,11 +385,21 @@ export function SimpleApp({ repo, info, status, revision, refresh, onEnterPro, i
       </header>
 
       <main className="sm-main" id="sm-main" tabIndex={-1}>
-        <ErrorBoundary resetKey={`${repo}:${info.branch ?? ''}:${insightsOpen ? 'insights' : 'main'}`}>
+        <ErrorBoundary resetKey={`${repo}:${info.branch ?? ''}:${insightsOpen ? 'insights' : projectCompareOpen ? 'project-compare' : 'main'}`}>
         <div className="sm-container">
           {insightsOpen ? (
             <Suspense fallback={<div className="sm-loading sm-loading--page"><Loader2 size={14} className="sm-spin" /> 正在加载…</div>}>
               <InsightsView repo={repo} revision={revision} />
+            </Suspense>
+          ) : projectCompareOpen ? (
+            <Suspense fallback={<div className="sm-loading sm-loading--page"><Loader2 size={14} className="sm-spin" /> 正在加载…</div>}>
+              <ProjectCompareView
+                repo={repo}
+                info={info}
+                dirty={status ? status.counts.staged + status.counts.unstaged + status.counts.untracked : 0}
+                revision={revision}
+                onOpenRemotes={() => onEnterPro('remotes')}
+              />
             </Suspense>
           ) : (
           <>

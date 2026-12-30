@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "GitAtlas — 可视化的 Git 工作台：把绝大多数 git 操作变成可看、可点、可追溯的流程",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,magenta \"tsx watch --clear-screen=false server/index.ts\" \"vite\"",

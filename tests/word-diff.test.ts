@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diffWords, joinWordDiff } from '../web/src/lib/wordDiff.ts';
+import { diffWords, joinWordDiff, wordPartsForSide } from '../web/src/lib/wordDiff.ts';
 
 test('pure replacement: highlights the changed word between shared text', () => {
   const parts = diffWords('hello world', 'hello there');
@@ -75,4 +75,21 @@ test('identical non-empty text returns one same part and round-trips', () => {
     assert.deepEqual(joinWordDiff(parts), { oldText: a, newText: b });
     for (let i = 0; i + 1 < parts.length; i++) assert.notEqual(parts[i].type, parts[i + 1].type);
   }
+});
+
+test('each side of a replacement renders only its own text', () => {
+  const parts = diffWords('支持搜索。', '电脑上补充了一句。');
+  assert.equal(wordPartsForSide(parts, 'del').map((p) => p.text).join(''), '支持搜索。');
+  assert.equal(wordPartsForSide(parts, 'add').map((p) => p.text).join(''), '电脑上补充了一句。');
+  const mixed = diffWords('const value = oldName;', 'const value = newName;');
+  assert.deepEqual(wordPartsForSide(mixed, 'del'), [
+    { type: 'same', text: 'const value = ' },
+    { type: 'del', text: 'old' },
+    { type: 'same', text: 'Name;' },
+  ]);
+  assert.deepEqual(wordPartsForSide(mixed, 'add'), [
+    { type: 'same', text: 'const value = ' },
+    { type: 'add', text: 'new' },
+    { type: 'same', text: 'Name;' },
+  ]);
 });

@@ -8,9 +8,8 @@ import express from 'express';
 
 // 隔离：必须在加载任何 server 模块之前设置 GIT_ATLAS_HOME 并准备临时目录。
 // 扫描根不能位于系统目录（Windows 的 %TEMP% 在 AppData 下会被 ROOT_NOT_ALLOWED 拒绝），
-// 因此扫描 fixture 优先放 E:/git-atlas-data/tmp，退回用户主目录下的非 AppData 临时目录。
-const SCAN_TMP_BASE = process.env.GIT_ATLAS_TEST_TMP
-  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : path.join(os.homedir(), '.git-atlas-test-tmp'));
+// 因此扫描 fixture 放用户主目录下的非 AppData 临时目录（可用 GIT_ATLAS_TEST_TMP 覆盖）。
+const SCAN_TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || path.join(os.homedir(), '.git-atlas-test-tmp');
 fs.mkdirSync(SCAN_TMP_BASE, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(SCAN_TMP_BASE, 'git-atlas-repos-test-'));
 process.env.GIT_ATLAS_HOME = path.join(TMP, 'default-state');

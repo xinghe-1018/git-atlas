@@ -6,8 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import express from 'express';
 
-const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP
-  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : path.join(os.homedir(), '.git-atlas-test-tmp'));
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || path.join(os.homedir(), '.git-atlas-test-tmp');
 fs.mkdirSync(TMP_BASE, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(TMP_BASE, 'git-atlas-insights-test-'));
 process.env.GIT_ATLAS_HOME = path.join(TMP, 'state');

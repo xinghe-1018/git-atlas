@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP
-  || (fs.existsSync('E:/git-atlas-data/tmp') ? 'E:/git-atlas-data/tmp' : path.join(os.homedir(), '.git-atlas-test-tmp'));
+const TMP_BASE = process.env.GIT_ATLAS_TEST_TMP || path.join(os.homedir(), '.git-atlas-test-tmp');
 fs.mkdirSync(TMP_BASE, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(TMP_BASE, 'git-atlas-catalog-perf-'));
 process.env.GIT_ATLAS_HOME = path.join(TMP, 'state');

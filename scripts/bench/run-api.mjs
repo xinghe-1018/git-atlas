@@ -11,7 +11,7 @@ import { forgetRecent, getFreePort, median, parseArgs, round, sleep, startBenchS
 const args = parseArgs();
 const runs = Number(args.runs || 5);
 const tag = String(args.tag || 'baseline');
-const outFile = path.resolve(REPO_ROOT, String(args.out || 'docs/bench/api-baseline.json'));
+const outFile = path.resolve(REPO_ROOT, String(args.out || '.out/bench/api-baseline.json'));
 const fix = ensureFixtures({ dir: args.dir, force: Boolean(args.force) });
 
 function traceDelta(traceFile, fromByte) {

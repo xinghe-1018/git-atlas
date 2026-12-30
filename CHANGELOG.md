@@ -14,7 +14,7 @@
 - 历史视图 blame 改为固定行高虚拟列表（只渲染可见行与缓冲行，支持横向滚动）；修复日期列宽度不足导致换行重叠。
 - RepoActor 分区版本（status / refs / ops / logHead / meta）与 `GET /api/repo/partitions`；SSE change 事件带 `version` 与分区。
 - Phase 3：持久 `git cat-file --batch` 进程池（`GIT_ATLAS_CATFILE=1` 启用，默认一次性调用；超时/崩溃重启、字节上限、退出清理；`readObject` 接口与测试）；只读 commit-graph 检测并在 log 中进程内强制启用；全盘扫描目录指纹增量缓存（默认开启，`GIT_ATLAS_SCAN_INCREMENTAL=0` 关闭，损坏/版本不符/失败自动回退全扫）。
-- 性能与稳定性改造（见 `docs/PERFORMANCE-REDESIGN.md`）：只读查询缓存（仓库状态签名 key、不可变提交详情按 SHA 缓存、single-flight、失败不缓存、64MB 字节预算 LRU，`GIT_ATLAS_CACHE_BYTES` 可调）与 `GET /api/cache/stats`。
+- 性能与稳定性改造：只读查询缓存（仓库状态签名 key、不可变提交详情按 SHA 缓存、single-flight、失败不缓存、64MB 字节预算 LRU，`GIT_ATLAS_CACHE_BYTES` 可调）与 `GET /api/cache/stats`。
 - 大 diff / 大 blame 渐进披露：DiffView 默认只渲染前 240 行（每次再显示 480 行或全部），暂存块按钮仍在块头；`GET /api/history/blame` 新增 `offset` / `limit` 窗口参数（服务端 `git blame -L` 只输出有界窗口并返回 `hasMore`），历史视图追溯默认取前 300 行、可继续加载 500 行或全部。
 - 新增 `tsconfig.server.json` 与 `npm run typecheck` / `npm run verify`（Web+Server 类型检查、构建、全量测试）。
 - 实时刷新：`GET /api/events` SSE 监听工作区与 `.git` 变化（180ms 防抖、250ms 最小间隔、20s ping），前端即时刷新；SSE 在线时不再周期轮询（空闲 0 次 git 快照），连接断开/未连上时回退 12 秒轮询，切走或关闭自动清理。
@@ -27,10 +27,10 @@
 - GitHub 相关 API：`GET /api/github/status`、`POST /api/github/login`、`POST /api/github/logout`、`GET /api/github/repos`、`POST /api/github/import`；新增 `tests/github.test.ts` 用本地 mock API 与裸仓库覆盖登录、列表、搜索、导入、失败清理与令牌隔离。
 - 项目数据仪表盘：GitHub 导入完成后自动打开，也可从极简顶栏脉冲图标、「更多 → 项目数据」或专业模式侧栏「项目数据」进入；展示 Stars / Forks / Watchers / Issue / PR、本机提交 / 贡献者 / 分支 / 标签 / 文件 / 大小等 KPI、近 52 周提交与代码增删折线图（可切换）、语言构成环形图、贡献者条形图、Issue 与 PR 开闭圆环、发布版本、分支与标签、最近提交；桌面压缩到一屏到一屏半，窄屏单列；GitHub 与本机数据合并，部分接口失败或无远端时降级。新 API：`GET /api/github/insights`。
 - 新增 `server/git/proxy.ts`（代理解析）与 `tests/proxy.test.ts`、`tests/insights.test.ts`。
-- 体验升级准备：`docs/EXPERIENCE-UPGRADE.md`（P0 / P1 / P2 大纲、8 条原则 × 状态矩阵验收、100× 定义与风险对策）。
 - 可重复性能基准：`scripts/bench/fixtures.mjs`（bench-big 1250 提交 / 80 文件 / 10k 行 diff；bench-ui 大 diff + 5k 行 blame）、`run-api.mjs`（延迟 / 载荷 / git 进程数两遍法）、`run-ui.mjs`（无头 Edge CDP：启动、diff、blame、刷新、DOM、longtask、进程数）。
-- 改造前基线数据与说明：`docs/bench/BASELINE.md`、`api-baseline.json`、`ui-baseline.json`。
 - npm 脚本 `bench:fixtures` / `bench:api` / `bench:ui` / `bench`。
+- 项目对比：本地项目与云端同名项目的分支 / 提交 / 工作区文件差异（结论卡、双栏对照、文件差异列表）；极简模式顶栏图标与「更多 → 项目对比」、专业模式侧栏「项目对比」均可进入；未连接远端时提供「连接远端」，本地与云端一致时显示一致状态；新 API `GET /api/project-compare`，新增 `tests/project-compare.test.ts`。
+- 许可协议改为 MITNC-1.1（MIT + No Capture License，source-available，非 OSI 开源），`package.json` 标记 `SEE LICENSE IN LICENSE`，README 增加许可徽标与归属说明。
 - 极简模式（默认）：紧凑的单屏工作台——顶栏只有项目 / 分支 / 同步 / 刷新 / 更多，主区是当前状态、单行保存与版本时间线；历史记录内联展开文件与逐文件 diff，无需切换页面。
 - 极简模式覆盖常用流程：打开 / 新建 / 从网上下载项目、连接远端并上传、拉取、冲突三选一解决、继续 / 取消操作、加载更早版本；更多菜单可进入分支、标签、暂存箱、逐文件改动、冲突处理、高级工具、操作记录与专业模式，专业模式侧栏可一键「返回极简模式」，模式选择写入 localStorage。
 - 本机仓库目录与发现：把最近打开、固定与自动扫描发现的项目合并成一个列表（全部 / 固定 / 最近 / 本机筛选、裸仓库徽标、缺失路径提示）；欢迎页直接列出本机项目，支持固定 / 取消固定 / 忘记、添加或移除扫描位置、`quick` / `full` 扫描与取消（新 API：`GET /api/repos/catalog`、`POST /api/repos/pin|unpin|scan`、`GET|DELETE /api/repos/scan/:id`、`POST /api/repos/scan-roots/remove`）；`GET /api/repos` 现返回 `{ recent, pinned }`。
@@ -56,6 +56,7 @@
 - 欢迎页「检查更新」改为并发 8、单仓库 fetch 超时 8 秒：本机 52 个项目的完整检查从约 141 秒缩短到约 30 秒；确认框、输入框与空态文案精简为状态 / 后果短句。
 
 ### Fixed
+- 修复词级差异中替换段落的两侧渲染了同一段文本的问题：新增 `wordPartsForSide`，删除侧只显示旧文本、新增侧只显示新文本；`tests/word-diff.test.ts` 增补用例。
 - 修复项目数据里 GitHub 代码增删统计把 API 返回的负删除行数直接相加、导致删除合计与图表提示出现双重负号的问题（服务端统一转为非负行数）；少于 0.1% 的语言占比显示为 `<0.1%` 而不是 `0.0%`。
 - 修复项目数据页在极简模式下同时显示顶栏返回按钮与页头返回箭头的问题。
 - 修复提交详情里「作者时间」「提交时间」重复显示一次 HH:mm 的问题（现为 `YYYY-MM-DD HH:mm:ss`）。
