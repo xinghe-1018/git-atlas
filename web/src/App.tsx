@@ -9,7 +9,7 @@ import { ToastProvider, useToast } from './components/Toast';
 import { ConfirmProvider } from './components/Confirm';
 import { Collapse, Spinner } from './components/ui';
 import { RepoModal } from './components/RepoModal';
-import { basename, relTime } from './lib/format';
+import { relTime } from './lib/format';
 import { withViewTransition } from './lib/motion';
 import type { ViewKey } from './view-types';
 import WorkingView from './views/WorkingView';
@@ -23,16 +23,16 @@ import ToolsView from './views/ToolsView';
 import JournalView from './views/JournalView';
 import Welcome from './views/Welcome';
 
-const VIEW_META: Record<ViewKey, { title: string; sub: string }> = {
-  working: { title: '工作台', sub: '查看更改、暂存与提交' },
-  history: { title: '提交历史', sub: '提交图、分支引用与逐文件差异' },
-  branches: { title: '分支', sub: '创建、检出、合并、变基与清理分支' },
-  remotes: { title: '远程仓库', sub: '同步状态、拉取、推送与远程地址' },
-  tags: { title: '标签', sub: '轻量 / 附注标签的创建、推送与删除' },
-  stash: { title: '储藏', sub: '临时保存并恢复未提交的更改' },
-  conflicts: { title: '冲突解决', sub: '三方对照、合并结果编辑与操作续行' },
-  tools: { title: '高级工具', sub: '交互式变基、工作树、子模块、bisect、clean 与 reflog' },
-  journal: { title: '操作日志', sub: '所有 Git 命令的执行记录与输出' },
+const VIEW_META: Record<ViewKey, { title: string }> = {
+  working: { title: '工作台' },
+  history: { title: '提交历史' },
+  branches: { title: '分支' },
+  remotes: { title: '远程仓库' },
+  tags: { title: '标签' },
+  stash: { title: '储藏' },
+  conflicts: { title: '冲突解决' },
+  tools: { title: '高级工具' },
+  journal: { title: '操作日志' },
 };
 
 const FILL_VIEWS: ViewKey[] = ['working', 'history', 'conflicts', 'tools', 'journal'];
@@ -335,7 +335,6 @@ function Shell() {
             <span className="repo-switch__icon"><FolderOpen size={16} /></span>
             <span className="repo-switch__body">
               <span className="repo-switch__name">选择一个仓库</span>
-              <span className="repo-switch__path">打开 / 新建 / 克隆</span>
             </span>
             <ChevronDown size={14} className="repo-switch__chev" />
           </button>
@@ -355,12 +354,6 @@ function Shell() {
               ))}
             </div>
           ))}
-          {(!repo || !info) && (
-            <div className="nav-empty">
-              <GitCommitHorizontal size={18} />
-              <p>打开仓库后，这里会显示工作台、提交历史、分支、远程、标签、储藏与高级工具。</p>
-            </div>
-          )}
         </nav>
 
         <div className="sidebar__foot">
@@ -405,7 +398,6 @@ function Shell() {
               <div className="topbar__title-wrap">
                 <div className="topbar__heading" key={view}>
                   <div className="topbar__title">{meta.title}</div>
-                  <div className="topbar__sub">{meta.sub}</div>
                 </div>
               </div>
               <div className="topbar__spacer" />

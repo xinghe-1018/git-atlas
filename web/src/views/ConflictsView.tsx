@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Check, CheckCircle2, FileWarning, GitMerge, Play, RefreshCw, RotateCcw, Save, SkipForward, SquarePen, X, Columns3, FileCode2,
+  AlertTriangle, Check, CheckCircle2, FileWarning, Play, RefreshCw, RotateCcw, Save, SkipForward, SquarePen, X, Columns3, FileCode2,
 } from 'lucide-react';
 import type { ConflictFile, ConflictFileContent, OperationState } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -174,11 +174,6 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
             <div className="op-banner__icon"><span className="icon-swap" key={unresolved > 0 ? 'warn' : 'ok'}>{unresolved > 0 ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}</span></div>
             <div>
               <div className="op-banner__title">{opLabel(operation)}{unresolved > 0 ? ` · ${unresolved} 个文件待解决` : ' · 没有未解决的冲突'}</div>
-              <div className="op-banner__desc">
-                {unresolved > 0
-                  ? '逐个解决左侧文件：选择采用某一方、保留双方，或编辑合并结果；解决后文件会被 git add（标记为已解决）。全部解决后再点「继续」。'
-                  : '所有冲突文件都已标记为已解决。确认合并结果无误后，点击「继续」完成当前操作；也可以中止或跳过（若适用）。'}
-              </div>
             </div>
           </div>
           <div className="op-banner__actions">
@@ -212,8 +207,7 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
         <div className="center-load"><Spinner /> 检查冲突状态…</div>
       ) : !operation && list.length === 0 ? (
         <div className="card">
-          <EmptyState icon={<CheckCircle2 size={24} />} title="没有需要解决的冲突"
-            desc="当前仓库没有进行中的 merge / rebase / cherry-pick / revert，也没有冲突文件。当你在分支、变基等操作中遇到冲突时，这里会自动列出所有冲突文件。" />
+          <EmptyState icon={<CheckCircle2 size={24} />} title="没有需要解决的冲突" />
         </div>
       ) : (
         <div className="conflict-layout">
@@ -222,7 +216,7 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
               <div className="card__title"><FileWarning size={15} /> 冲突文件 <span className="badge badge--muted">{list.length}</span></div>
             </div>
             {list.length === 0 ? (
-              <div className="muted small" style={{ padding: '12px 14px' }}>没有冲突文件了。{operation ? '现在可以点右上方的「继续」完成操作。' : ''}</div>
+              <div className="muted small" style={{ padding: '12px 14px' }}>没有冲突文件了。</div>
             ) : (
               <div className="file-list panel-enter">
                 {list.map((f) => (
@@ -238,25 +232,18 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
                 ))}
               </div>
             )}
-            <div className="tool-note" style={{ margin: 12 }}>
-              <GitMerge size={12} /> 冲突文件在 Git 中处于未合并（unmerged）状态，需要解决并 git add 才算完成。
-            </div>
           </aside>
 
           <section className="conflict-editor">
             {!current ? (
               <div className="card">
-                <EmptyState icon={<CheckCircle2 size={24} />} title={list.length === 0 && operation ? '所有冲突已解决' : '选择一个冲突文件'}
-                  desc={list.length === 0 && operation ? `「${operation.type}」还没有完成：点击上方「继续」结束操作，或选择中止。` : '从左侧选择一个冲突文件以查看三方内容并解决它。'} />
+                <EmptyState icon={<CheckCircle2 size={24} />} title={list.length === 0 && operation ? '所有冲突已解决' : '选择一个冲突文件'} />
               </div>
             ) : (
               <>
                 <div className="card">
                   <div className="card__head" style={{ alignItems: 'center' }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="card__title"><FileCode2 size={15} /> <span className="mono" style={{ fontSize: 12.5 }}>{current.path}</span></div>
-                      <div className="card__sub">选择一种解决方式：采用某一方、保留双方，或手动编辑合并后的文件内容。</div>
-                    </div>
+                    <div className="card__title" style={{ minWidth: 0 }}><FileCode2 size={15} /> <span className="mono" style={{ fontSize: 12.5 }}>{current.path}</span></div>
                     <div className="pill-tabs" role="tablist" aria-label="冲突视图">
                       <button type="button" role="tab" aria-selected={tab === 'three'} className={'pill-tab' + (tab === 'three' ? ' is-active' : '')} onClick={() => setTab('three')}><Columns3 size={13} /> 三方对照</button>
                       <button type="button" role="tab" aria-selected={tab === 'edit'} className={'pill-tab' + (tab === 'edit' ? ' is-active' : '')} onClick={() => setTab('edit')}><SquarePen size={13} /> 编辑合并结果{editorDirty ? ' ·' : ''}</button>
@@ -299,7 +286,7 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
                 ) : tab === 'three' ? (
                   content.binary ? (
                     <div key={current.path + ':binary'} className="card panel-enter">
-                      <EmptyState icon={<FileWarning size={24} />} title="二进制文件冲突" desc="无法以文本形式展示三方内容。请选择「采用我方」或「采用对方」，或在外部编辑该文件后点击「标记已解决」。" />
+                      <EmptyState icon={<FileWarning size={24} />} title="二进制文件冲突" />
                     </div>
                   ) : (
                     <div key={current.path + ':three'} className="card panel-enter" style={{ padding: 14 }}>
@@ -317,18 +304,12 @@ export default function ConflictsView({ repo, revision, refresh }: ViewProps) {
                           {content.theirs === null ? <div className="three-pane__empty">{content.hasTheirs ? '（theirs 内容不可读）' : '该文件在合入分支中不存在（被删除）'}</div> : <pre className="three-pane__body">{content.theirs || ' '}</pre>}
                         </div>
                       </div>
-                      <div className="tool-note" style={{ marginTop: 10 }}>
-                        <AlertTriangle size={12} /> 三方对照用于查看差异来源：base 是分叉前的版本，ours 是当前分支（HEAD）的版本，theirs 是正在被合入的版本。需要手动合并时，切换到「编辑合并结果」。
-                      </div>
                     </div>
                   )
                 ) : (
                   <div key={current.path + ':edit'} className="card panel-enter">
                     <div className="card__head">
-                      <div>
-                        <div className="card__title"><SquarePen size={15} /> 编辑合并结果</div>
-                        <div className="card__sub">下方是当前工作区中该文件的文本（包含冲突标记 &lt;&lt;&lt;&lt;&lt;&lt;&lt; / ======= / &gt;&gt;&gt;&gt;&gt;&gt;&gt; 如有）。手动整理成最终内容后，点击「保存为自定义解决」，将写回文件并 git add。</div>
-                      </div>
+                      <div className="card__title"><SquarePen size={15} /> 编辑合并结果</div>
                     </div>
                     <div style={{ padding: '0 14px 12px' }}>
                       <textarea className="conflict-editor__textarea" spellCheck={false} value={editorValue} aria-label="合并结果编辑器"

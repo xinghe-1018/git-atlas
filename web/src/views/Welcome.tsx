@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, AlertTriangle, GitBranch, GitMerge,
-  GitCommitHorizontal, Layers, Map, History, Sparkles, ArrowRight,
+  FolderOpen, FolderPlus, Download, Clock, X, RefreshCw, GitBranch, GitMerge,
+  GitCommitHorizontal, Layers, History, Sparkles, ArrowRight,
 } from 'lucide-react';
 import type { RecentRepo, RepoInfo, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -64,27 +64,20 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, statu
           </svg>
         </div>
         <div className="welcome__title">GitAtlas</div>
-        <div className="welcome__sub">
-          把 Git 的日常流程变成看得见、点得动的图形界面：可视化提交图与分支、逐块暂存与提交、合并 / 变基 / 挑选 / 还原、
-          三方冲突解决、储藏、标签、远程同步，以及交互式变基、工作树、子模块、二分调试、reflog 与操作日志。
-        </div>
       </div>
 
       <div className="welcome__actions">
         <button type="button" className="welcome-card" onClick={() => setModal('open')}>
           <span className="welcome-card__icon"><FolderOpen size={18} /></span>
           <span className="welcome-card__title">打开仓库</span>
-          <span className="welcome-card__desc">打开本机已有的 Git 仓库，浏览提交历史、分支与工作区状态。</span>
         </button>
         <button type="button" className="welcome-card welcome-card--blue" onClick={() => setModal('init')}>
           <span className="welcome-card__icon"><FolderPlus size={18} /></span>
           <span className="welcome-card__title">新建仓库</span>
-          <span className="welcome-card__desc">选择一个目录执行 git init，从零开始一个新的 Git 仓库并完成首次提交。</span>
         </button>
         <button type="button" className="welcome-card welcome-card--purple" onClick={() => setModal('clone')}>
           <span className="welcome-card__icon"><Download size={18} /></span>
           <span className="welcome-card__title">克隆仓库</span>
-          <span className="welcome-card__desc">从远程 URL 或本地路径执行 git clone，把仓库克隆到本机。</span>
         </button>
       </div>
 
@@ -97,7 +90,7 @@ export default function Welcome({ onOpened }: { onOpened: (repo: RepoInfo, statu
           {loading && recent === null ? (
             <div className="center-load"><Spinner /> 读取最近仓库…</div>
           ) : list.length === 0 ? (
-            <EmptyState icon={<FolderOpen size={22} />} title="还没有打开过仓库" desc="从上方选择「打开仓库」「新建仓库」或「克隆仓库」开始；成功打开后，这里会保留最近使用记录，方便一键回来。" />
+            <EmptyState icon={<FolderOpen size={22} />} title="还没有打开过仓库" />
           ) : (
             <div className="recent-list">
               {list.map((r) => (

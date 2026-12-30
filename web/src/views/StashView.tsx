@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Archive, ArchiveRestore, Plus, RefreshCw, Trash2, Eye, AlertTriangle, GitBranch, Layers, ArrowUpFromLine, CheckCircle2,
+  Archive, ArchiveRestore, RefreshCw, Trash2, Eye, GitBranch, Layers, ArrowUpFromLine, CheckCircle2,
 } from 'lucide-react';
 import type { StashEntry, WorktreeStatus } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -127,7 +127,6 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
       <div className="hist-list card">
         <div className="card__head" style={{ display: 'block' }}>
           <div className="card__title" style={{ marginBottom: 4 }}><Archive size={15} /> 储藏当前更改</div>
-          <div className="card__sub">把还没准备好提交的改动暂存到栈里，工作区恢复干净；之后可以在任意分支恢复。</div>
           <div className="form-col" style={{ marginTop: 10, gap: 8 }}>
             <input className="input input--sm" placeholder="储藏说明（可选），例如：登录页草稿" value={message}
               onChange={(e) => setMessage(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && dirtyCount > 0) void pushStash(); }} disabled={pushing} aria-label="储藏说明" />
@@ -153,8 +152,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
           {loading && !stashes ? (
             <div className="center-load"><Spinner /> 读取储藏…</div>
           ) : list.length === 0 ? (
-            <EmptyState icon={<Archive size={22} />} title="还没有储藏条目"
-              desc="当你在「工作台」有未提交的改动时，可以在这里把它们储藏起来；也可以直接使用上方的「储藏当前更改」。" />
+            <EmptyState icon={<Archive size={22} />} title="还没有储藏条目" />
           ) : (
             <div className="panel-enter">
             {list.map((s) => {
@@ -207,7 +205,7 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
               </div>
             </>
           ) : (
-            <div className="muted small" style={{ marginTop: 6 }}>从左侧选择一个储藏条目，即可预览它包含的差异。</div>
+            null
           )}
         </div>
         <div className="detail__body" style={{ paddingTop: 12 }}>
@@ -216,10 +214,9 @@ export default function StashView({ repo, revision, refresh }: ViewProps) {
               : diff ? <div className="code-panel panel-enter"><DiffView unified={diff.unified} binary={diff.binary} /></div>
                 : <div className="diff-empty">无法读取该储藏的差异。</div>
           ) : (
-            <EmptyState icon={<Archive size={22} />} title="储藏预览" desc="选中一个储藏条目后，这里会显示它相对创建时基线的完整补丁。" />
+            <EmptyState icon={<Archive size={22} />} title="储藏预览" />
           )}
         </div>
-        <div className="tool-note" style={{ margin: '0 16px 14px' }}><AlertTriangle size={12} /> 储藏不会自动随分支切换而应用；把储藏应用到其他分支时可能产生冲突，冲突解决后储藏条目（pop 时）会被保留。</div>
       </section>
     </div>
   );

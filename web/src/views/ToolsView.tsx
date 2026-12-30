@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   GitMerge, GitBranch, FolderGit2, Package, Search, Eraser, History, ArrowUp, ArrowDown, Trash2,
   Plus, RefreshCw, Play, AlertTriangle, CheckCircle2, Copy, RotateCcw, SkipForward, FolderPlus,
-  Download, Link2, GitCommit, ListTree, Info, Check, X,
+  Download, Link2, GitCommit, ListTree, Info, X,
 } from 'lucide-react';
 import type {
   RebasePlanCommit, RebaseStep, WorktreeInfo, SubmoduleInfo, BisectState, BisectLogEntry, CleanPreview, ReflogEntry,
@@ -11,12 +11,10 @@ import { api, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
-import { EmptyState, Spinner, CopyButton } from '../components/ui';
+import { EmptyState, Spinner } from '../components/ui';
 import { fmtDate, fmtClock, relTime, copyText } from '../lib/format';
 
 type ToolTab = 'rebase' | 'worktrees' | 'submodules' | 'bisect' | 'clean' | 'reflog';
-type Toast = ReturnType<typeof useToast>;
-type Confirm = ReturnType<typeof useConfirm>;
 
 export default function ToolsView(props: ViewProps) {
   const [tab, setTab] = useState<ToolTab>('rebase');
@@ -184,10 +182,7 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><ListTree size={15} /> 选择变基基准（base）</div>
-            <div className="card__sub">列出 base 之后、当前分支上的提交，顺序为旧 → 新（git rebase -i &lt;base&gt;）。base 本身不会被包含在计划里。</div>
-          </div>
+          <div className="card__title"><ListTree size={15} /> 选择变基基准（base）</div>
         </div>
         <div style={{ padding: '0 14px 14px' }}>
           <div className="inline-form">
@@ -195,7 +190,6 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
               <label htmlFor="rebase-base">基准提交（base）</label>
               <input id="rebase-base" className="input input--sm mono" value={base} onChange={(e) => setBase(e.target.value)} placeholder="留空自动选择 · 或 HEAD~3 / main / 提交 SHA"
                 onKeyDown={(e) => { if (e.key === 'Enter') void loadPlan(base); }} disabled={loading || busy} />
-              <div className="field__hint">留空时自动以上游分叉点（若无上游则 main / master 的 merge-base）为基准；读取后会显示实际使用的基准。</div>
             </div>
             <button type="button" className="btn btn--sm btn--primary" disabled={loading || busy} onClick={() => void loadPlan(base)}>
               {loading ? <Spinner size={13} /> : <RefreshCw size={13} />} 读取提交计划
@@ -205,9 +199,6 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
                 <button key={p} type="button" className="btn btn--sm btn--ghost mono" disabled={loading || busy} onClick={() => { setBase(p); void loadPlan(p); }}>{p}</button>
               ))}
             </div>
-          </div>
-          <div className="tool-note" style={{ marginTop: 8 }}>
-            <Info size={12} /> 交互式变基会改写提交历史：reword 修改提交信息，squash / fixup 把提交并入上一条，drop 丢弃提交，上移 / 下移可以调整提交顺序。变基前建议确保工作区干净（可先把更改储藏或提交）。
           </div>
         </div>
       </div>
@@ -219,15 +210,12 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
       {loading && commits === null ? (
         <div className="card"><div className="center-load"><Spinner /> 读取变基计划…</div></div>
       ) : commits !== null && commits.length === 0 ? (
-        <div className="card"><EmptyState icon={<GitMerge size={22} />} title="没有可重排的提交" desc={'基准 ' + base + ' 之后没有位于当前分支上的提交。换一个更早的 base（如 HEAD~3）试试。'} /></div>
+        <div className="card"><EmptyState icon={<GitMerge size={22} />} title="没有可重排的提交" /></div>
       ) : commits !== null && commits.length > 0 ? (
         <>
           <div className="card">
             <div className="card__head">
-              <div>
-                <div className="card__title"><GitCommit size={15} /> 提交计划 <span className="badge badge--muted">{steps.length} 个提交</span></div>
-                <div className="card__sub">按从上到下（旧 → 新）的顺序执行。squash / fixup 会合并到它上方的提交；第一条有效步骤必须是 pick 或 reword。</div>
-              </div>
+              <div className="card__title"><GitCommit size={15} /> 提交计划 <span className="badge badge--muted">{steps.length} 个提交</span></div>
               <button type="button" className="btn btn--sm" disabled={!dirty || busy} onClick={resetPlan} title="把所有步骤恢复为 pick 与原始顺序"><RotateCcw size={13} /> 重置计划</button>
             </div>
             <div>
@@ -266,10 +254,7 @@ function RebasePanel({ repo, revision, refresh, navigate }: ViewProps) {
 
           <div className="card">
             <div className="card__head">
-              <div>
-                <div className="card__title"><Play size={15} /> 计划预览（等价 todo 列表）</div>
-                <div className="card__sub">Git 实际会按以下顺序执行；提交信息改动只会在确认执行时写入。</div>
-              </div>
+              <div className="card__title"><Play size={15} /> 计划预览（等价 todo 列表）</div>
               <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => void execute()}>
                 {busy ? <Spinner size={13} /> : <Play size={13} />} 执行交互式变基
               </button>
@@ -389,16 +374,13 @@ function WorktreesPanel({ repo, revision, refresh }: ViewProps) {
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><FolderGit2 size={15} /> 工作树列表 <span className="badge badge--muted">{items.length}</span></div>
-            <div className="card__sub">同一仓库可以同时检出多个工作目录（git worktree），每个工作树可以检出不同分支，适合并行开发或对比。</div>
-          </div>
+          <div className="card__title"><FolderGit2 size={15} /> 工作树列表 <span className="badge badge--muted">{items.length}</span></div>
           <button type="button" className="btn btn--sm" disabled={busy !== null} onClick={() => void prune()} title="git worktree prune：清理已不存在目录的元数据"><Eraser size={13} /> 清理失效记录</button>
         </div>
         {loading && list === null ? (
           <div className="center-load"><Spinner /> 读取工作树…</div>
         ) : items.length === 0 ? (
-          <EmptyState icon={<FolderGit2 size={22} />} title="没有工作树信息" desc="无法读取工作树列表。" />
+          <EmptyState icon={<FolderGit2 size={22} />} title="没有工作树信息" />
         ) : (
           <div className="file-list panel-enter">
             {items.map((w) => (
@@ -435,10 +417,7 @@ function WorktreesPanel({ repo, revision, refresh }: ViewProps) {
 
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><Plus size={15} /> 添加工作树</div>
-            <div className="card__sub">把一个分支（新的或已有的）检出到一个单独的目录。路径建议使用仓库外的绝对路径，或相对仓库根目录的路径。</div>
-          </div>
+          <div className="card__title"><Plus size={15} /> 添加工作树</div>
         </div>
         <div style={{ padding: '0 14px 14px' }}>
           <div className="form-grid">
@@ -464,7 +443,6 @@ function WorktreesPanel({ repo, revision, refresh }: ViewProps) {
             <button type="button" className="btn btn--primary btn--sm" disabled={busy !== null} onClick={() => void add()}>
               {busy === 'add' ? <Spinner size={13} /> : <FolderPlus size={13} />} 添加工作树
             </button>
-            <span className="tool-note">新分支默认基于当前 HEAD；工作树目录必须不存在或为空目录。</span>
           </div>
         </div>
       </div>
@@ -581,10 +559,7 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><Package size={15} /> 子模块列表 <span className="badge badge--muted">{items.length}</span></div>
-            <div className="card__sub">子模块（git submodule）让一个仓库在另一个仓库的指定路径上记录另一个仓库的某个提交。父仓库只记录子模块的提交 SHA，不会自动跟踪它的最新版本。</div>
-          </div>
+          <div className="card__title"><Package size={15} /> 子模块列表 <span className="badge badge--muted">{items.length}</span></div>
           <div className="row" style={{ gap: 6 }}>
             <button type="button" className="btn btn--sm btn--primary" disabled={busy !== null} onClick={() => void update(true, true)} title="git submodule update --init --recursive">
               {busy === 'update' ? <Spinner size={13} /> : <Download size={13} />} 初始化并更新全部
@@ -597,7 +572,7 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
         {loading && list === null ? (
           <div className="center-load"><Spinner /> 读取子模块…</div>
         ) : items.length === 0 ? (
-          <EmptyState icon={<Package size={22} />} title="这个仓库没有子模块（或没有 .gitmodules）" desc="如果仓库中没有子模块，可以用下方表单添加一个；添加会克隆该仓库并修改 .gitmodules 与索引。" />
+          <EmptyState icon={<Package size={22} />} title="这个仓库没有子模块（或没有 .gitmodules）" />
         ) : (
           <div className="file-list panel-enter">
             {items.map((m) => {
@@ -628,17 +603,11 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
             })}
           </div>
         )}
-        <div className="tool-note" style={{ margin: '0 14px 14px' }}>
-          <Info size={12} /> 常见流程：克隆含子模块的仓库后执行「初始化并更新全部」；修改子模块内的代码后，需要在子模块里先提交并推送，再回到父仓库提交子模块指针的变更。
-        </div>
       </div>
 
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><Plus size={15} /> 添加子模块</div>
-            <div className="card__sub">对应 git submodule add &lt;url&gt; &lt;path&gt;。URL 可以是远程地址或本地仓库路径，路径相对于仓库根目录。</div>
-          </div>
+          <div className="card__title"><Plus size={15} /> 添加子模块</div>
         </div>
         <div style={{ padding: '0 14px 14px' }}>
           <div className="form-grid">
@@ -656,7 +625,6 @@ function SubmodulesPanel({ repo, revision, refresh }: ViewProps) {
             <button type="button" className="btn btn--primary btn--sm" disabled={busy !== null} onClick={() => void add()}>
               {busy === 'add' ? <Spinner size={13} /> : <Plus size={13} />} 添加子模块
             </button>
-            <span className="tool-note">添加会克隆仓库，可能需要网络与凭据；完成后需提交 .gitmodules 与子模块指针。</span>
           </div>
         </div>
       </div>
@@ -777,10 +745,7 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
         <>
           <div key="bisect-active" className="card panel-enter">
             <div className="card__head">
-              <div>
-                <div className="card__title"><Search size={15} /> 二分调试进行中 <span className="badge badge--amber">bisect</span></div>
-                <div className="card__sub">Git 正在"好"与"坏"之间二分查找引入问题的提交。在当前检出的提交上测试后，标记它为 好（问题不存在）或 坏（问题存在）；不确定时可以跳过。</div>
-              </div>
+              <div className="card__title"><Search size={15} /> 二分调试进行中 <span className="badge badge--amber">bisect</span></div>
               <button type="button" className="btn btn--sm btn--danger" disabled={busy !== null} onClick={() => void reset()}><X size={13} /> 重置二分（返回原分支）</button>
             </div>
             <div style={{ padding: '12px 14px' }}>
@@ -805,9 +770,6 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
                   {busy === 'skip' ? <Spinner size={14} /> : <SkipForward size={14} />} 跳过（skip）
                 </button>
               </div>
-              <div className="tool-note" style={{ marginTop: 10 }}>
-                <Info size={12} /> 标记后 Git 会自动检出下一个候选提交并更新这里的信息。当 Git 锁定第一个坏提交时，日志里会出现范围提示；随后点击右上角「重置二分」结束。刷新页面或做其他操作不会丢失二分状态。
-              </div>
             </div>
           </div>
         </>
@@ -815,10 +777,7 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
         <>
           <div key="bisect-idle" className="card panel-enter">
             <div className="card__head">
-              <div>
-                <div className="card__title"><Search size={15} /> 开始二分调试</div>
-                <div className="card__sub">二分调试（git bisect）用于快速定位"是哪个提交引入了问题"：告诉 Git 一个已知的好提交和一个已知的坏提交，它会在两者之间不断检出中间提交，直到锁定第一个坏提交。通常只需 log₂(N) 次测试。</div>
-              </div>
+              <div className="card__title"><Search size={15} /> 开始二分调试</div>
             </div>
             <div style={{ padding: '0 14px 14px' }}>
               <div className="form-grid">
@@ -836,7 +795,6 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
                 <button type="button" className="btn btn--primary btn--sm" disabled={busy !== null} onClick={() => void start()}>
                   {busy === 'start' ? <Spinner size={13} /> : <Play size={13} />} 开始二分调试
                 </button>
-                <span className="tool-note">开始前请确保工作区干净（有改动先储藏或提交）；二分过程中 HEAD 会处于分离状态，结束后请点击「重置二分」。</span>
               </div>
             </div>
           </div>
@@ -853,13 +811,10 @@ function BisectPanel({ repo, revision, refresh }: ViewProps) {
 
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><ListTree size={15} /> 二分日志 <span className="badge badge--muted">{state?.log?.length || 0}</span></div>
-            <div className="card__sub">记录本次二分过程中每一次标记，以及 Git 输出的范围提示（对应 git bisect log）。</div>
-          </div>
+          <div className="card__title"><ListTree size={15} /> 二分日志 <span className="badge badge--muted">{state?.log?.length || 0}</span></div>
         </div>
         {!state || state.log.length === 0 ? (
-          <EmptyState icon={<Search size={22} />} title="还没有二分日志" desc="开始一次二分调试并标记提交后，这里会显示每一步的 good / bad / skip 记录与范围缩小过程。" />
+          <EmptyState icon={<Search size={22} />} title="还没有二分日志" />
         ) : (
           <div className="file-list panel-enter">
             {state.log.map((entry, i) => {
@@ -915,7 +870,6 @@ function CleanPanel({ repo, revision, refresh }: ViewProps) {
   const files = preview?.files || [];
   const dirs = preview?.dirs || [];
   const allSelected = files.length > 0 && files.every((f) => selected.has(f));
-  const noneSelected = files.length > 0 && files.every((f) => !selected.has(f));
   const selectedFiles = files.filter((f) => selected.has(f));
   const partial = files.length > 0 && !allSelected && selectedFiles.length > 0;
   const nothingToDo = files.length === 0 && dirs.length === 0 && !includeIgnored;
@@ -966,10 +920,7 @@ function CleanPanel({ repo, revision, refresh }: ViewProps) {
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><Eraser size={15} /> 清理未跟踪文件（git clean）</div>
-            <div className="card__sub">预览并删除工作区中"没有被 Git 跟踪"的文件与目录。已跟踪文件的修改、以及 .gitignore 忽略的内容默认不会被清理。</div>
-          </div>
+          <div className="card__title"><Eraser size={15} /> 清理未跟踪文件（git clean）</div>
           <button type="button" className="btn btn--sm" disabled={loading || busy} onClick={() => void load()}><RefreshCw size={13} /> 重新预览</button>
         </div>
         <div style={{ padding: '0 14px 12px' }}>
@@ -996,12 +947,12 @@ function CleanPanel({ repo, revision, refresh }: ViewProps) {
         {loading && preview === null ? (
           <div className="center-load"><Spinner /> 生成清理预览…</div>
         ) : files.length === 0 && dirs.length === 0 ? (
-          <EmptyState icon={<CheckCircle2 size={22} />} title="没有可清理的未跟踪文件" desc="工作区里没有未跟踪的文件或目录（预览来自 git clean -nd）。被 .gitignore 忽略的文件不会显示在这里。" />
+          <EmptyState icon={<CheckCircle2 size={22} />} title="没有可清理的未跟踪文件" />
         ) : (
           <div className="clean-preview panel-enter">
             {dirs.length > 0 && (
               <div className="clean-group">
-                <div className="clean-group__head"><strong>未跟踪目录</strong> <span className="badge badge--muted">{dirs.length}</span><span className="muted small">整个目录会被删除（含其下所有内容；仅在全量清理时生效，部分勾选时不会删除目录）</span></div>
+                <div className="clean-group__head"><strong>未跟踪目录</strong> <span className="badge badge--muted">{dirs.length}</span></div>
                 <div className="clean-list">
                   {dirs.map((d) => (
                     <div key={d} className="clean-item clean-item--dir"><FolderGit2 size={13} /><span className="mono">{d}/</span><span className="badge badge--amber">目录</span></div>
@@ -1011,7 +962,7 @@ function CleanPanel({ repo, revision, refresh }: ViewProps) {
             )}
             {files.length > 0 && (
               <div className="clean-group">
-                <div className="clean-group__head"><strong>未跟踪文件</strong> <span className="badge badge--muted">{files.length}</span><span className="muted small">勾选要清理的文件</span></div>
+                <div className="clean-group__head"><strong>未跟踪文件</strong> <span className="badge badge--muted">{files.length}</span></div>
                 <div className="clean-list">
                   {files.map((f) => (
                     <label key={f} className={'clean-item' + (selected.has(f) ? ' is-checked' : '')}>
@@ -1028,9 +979,6 @@ function CleanPanel({ repo, revision, refresh }: ViewProps) {
           <button type="button" className="btn btn--danger-solid btn--sm" disabled={busy || loading || nothingToDo || (files.length > 0 && selectedFiles.length === 0)} onClick={() => void clean()}>
             {busy ? <Spinner size={13} /> : <Eraser size={13} />} {partial ? '清理选中的 ' + selectedFiles.length + ' 个文件' : '清理未跟踪文件'}
           </button>
-          <span className="tool-note">
-            {files.length > 0 && selectedFiles.length === 0 ? '请至少勾选一个文件。' : partial ? '当前为部分清理：只删除勾选的文件。' : includeIgnored ? '将执行 git clean -fd -x。' : '将执行 git clean -fd。'}
-          </span>
         </div>
       </div>
 
@@ -1092,17 +1040,14 @@ function ReflogPanel({ repo, revision, refresh }: ViewProps) {
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><History size={15} /> 引用日志 <span className="badge badge--muted">{list.length}</span></div>
-            <div className="card__sub">reflog 记录了本地 HEAD 的每一步移动（提交、检出、合并、变基、重置等）。当你不小心重置或变基后"丢失"了提交，可以在这里找到它，并直接硬重置回去（或复制 SHA 后在历史里新建分支）。</div>
-          </div>
+          <div className="card__title"><History size={15} /> 引用日志 <span className="badge badge--muted">{list.length}</span></div>
           <button type="button" className="btn btn--sm" disabled={loading} onClick={() => void load()}><RefreshCw size={13} /> 刷新</button>
         </div>
         {error && <div className="warn-box warn-box--red notice-enter" style={{ margin: '0 14px 12px' }} role="alert"><AlertTriangle size={14} /><div><strong>操作失败</strong><div className="small" style={{ marginTop: 2, whiteSpace: 'pre-wrap' }}>{error}</div></div></div>}
         {loading && entries === null ? (
           <div className="center-load"><Spinner /> 读取引用日志…</div>
         ) : list.length === 0 ? (
-          <EmptyState icon={<History size={22} />} title="引用日志为空" desc="当前仓库还没有 HEAD 的 reflog 记录（新仓库尚无提交，或 reflog 已被清理）。" />
+          <EmptyState icon={<History size={22} />} title="引用日志为空" />
         ) : (
           <div className="reflog-list panel-enter">
             {list.map((e) => (
@@ -1122,9 +1067,6 @@ function ReflogPanel({ repo, revision, refresh }: ViewProps) {
             ))}
           </div>
         )}
-        <div className="tool-note" style={{ margin: '0 14px 14px' }}>
-          <Info size={12} /> 这里显示的是 HEAD 的 reflog（git reflog，最多 200 条）。reflog 只存在于本地仓库，不会被推送；默认情况下不可达的 reflog 记录会保留约 90 天。「硬重置到此」会丢弃未提交的更改，请确认后再操作。
-        </div>
       </div>
     </div>
   );

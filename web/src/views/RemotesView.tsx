@@ -112,10 +112,7 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
     <div className="view-stack">
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><GitBranch size={15} /> 当前分支同步状态</div>
-            <div className="card__sub">拉取、推送与获取都围绕当前分支进行；也可以对每个远端单独操作。</div>
-          </div>
+          <div className="card__title"><GitBranch size={15} /> 当前分支同步状态</div>
           <div className="topbar__actions">
             <button type="button" className="btn btn--sm" onClick={() => void fetchAll()} disabled={busy !== null || !remotes || remotes.length === 0} title="git fetch --all --prune">
               {busy === 'fetch:*' ? <Spinner size={13} /> : <Download size={13} />} 获取全部
@@ -133,22 +130,18 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
             <div className="sync-stat">
               <div className="sync-stat__label">当前分支</div>
               <div className="sync-stat__value mono">{info.detached ? 'HEAD (detached)' : (info.branch || '—')}</div>
-              <div className="sync-stat__sub">{info.isEmpty ? '尚无提交' : (info.lastCommit ? info.lastCommit.subject : '')}</div>
             </div>
             <div className="sync-stat">
               <div className="sync-stat__label">跟踪的上游</div>
               <div className="sync-stat__value mono">{info.upstream || '未设置上游'}</div>
-              <div className="sync-stat__sub">{info.upstream ? '推送与拉取默认使用该远端分支' : '首次推送时可勾选「设置上游」'}</div>
             </div>
             <div className="sync-stat">
               <div className="sync-stat__label">领先 <ArrowUp size={11} /> / 落后 <ArrowDown size={11} /></div>
               <div className="sync-stat__value"><span key={'ahead-' + info.ahead} className="stat-add num-pop">↑ {info.ahead}</span> <span key={'behind-' + info.behind} className="stat-del num-pop" style={{ color: 'var(--amber)' }}>↓ {info.behind}</span></div>
-              <div className="sync-stat__sub">{!info.upstream ? '无法比较：没有上游' : info.ahead === 0 && info.behind === 0 ? '与上游完全同步' : info.ahead > 0 && info.behind > 0 ? '已分叉：本地与上游各有新提交' : info.ahead > 0 ? '有本地提交尚未推送' : '上游有提交尚未拉取'}</div>
             </div>
             <div className="sync-stat">
               <div className="sync-stat__label">远端数量</div>
               <div className="sync-stat__value"><span key={'remotes-' + (remotes?.length ?? -1)} className="num-pop">{remotes?.length ?? '—'}</span></div>
-              <div className="sync-stat__sub">{info.operation ? '有进行中的 ' + info.operation.label + ' 操作' : '工作区就绪'}</div>
             </div>
           </div>
           <Collapse open={!!info.upstream && (info.ahead > 0 || info.behind > 0)}>
@@ -168,17 +161,13 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
 
       <div className="card">
         <div className="card__head">
-          <div>
-            <div className="card__title"><Cloud size={15} /> 远程仓库</div>
-            <div className="card__sub">远端用于交换提交：可以是 GitHub / GitLab 地址，也可以是本地的裸仓库路径。</div>
-          </div>
+          <div className="card__title"><Cloud size={15} /> 远程仓库</div>
           <button type="button" className="btn btn--sm btn--primary" onClick={() => setAddOpen(true)}><Plus size={13} /> 添加远端</button>
         </div>
         {loading && !remotes ? (
           <div className="center-load"><Spinner /> 读取远端…</div>
         ) : !remotes || remotes.length === 0 ? (
-          <EmptyState icon={<Cloud size={22} />} title="还没有配置远端"
-            desc="添加一个远端（例如 origin），就可以 fetch / pull / push，把本地仓库与远端同步起来。">
+          <EmptyState icon={<Cloud size={22} />} title="还没有配置远端">
             <button type="button" className="btn btn--primary" onClick={() => setAddOpen(true)}><Plus size={14} /> 添加远端</button>
             <button type="button" className="btn" onClick={() => refresh()}><RefreshCw size={14} /> 刷新</button>
           </EmptyState>
@@ -234,7 +223,6 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
       {addOpen && (
         <RemoteEditModal
           title="添加远端"
-          hint="远端名称常用 origin；地址支持 https://、git@ 形式或本地路径。"
           submitLabel="添加远端"
           initialName=""
           initialUrl=""
@@ -252,7 +240,6 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
       {editTarget && (
         <RemoteEditModal
           title={(editTarget.push ? '修改推送地址 · ' : '修改获取地址 · ') + editTarget.remote.name}
-          hint={editTarget.push ? '该地址仅用于推送（git remote set-url --push ' + editTarget.remote.name + ' <url>）。' : 'git remote set-url ' + editTarget.remote.name + ' <url>'}
           submitLabel="保存地址"
           initialName={editTarget.remote.name}
           initialUrl={editTarget.push ? editTarget.remote.pushUrl : editTarget.remote.fetchUrl}
@@ -275,7 +262,6 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
           label="新的远端名称"
           initial={renameTarget.name}
           confirmLabel="重命名"
-          hint={`所有远程跟踪分支引用会同步改名（例如 ${renameTarget.name}/main → 新名称/main）。`}
           validate={(v) => (!v ? '名称不能为空' : /\s/.test(v) ? '名称不能包含空白字符' : v === renameTarget.name ? '名称未变化' : null)}
           onSubmit={rename}
           onClose={() => setRenameTarget(null)}
@@ -289,7 +275,6 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
           placeholder="例如 feature/old"
           confirmLabel="删除远端分支"
           danger
-          hint={'将执行 git push ' + delBranchTarget.name + ' --delete <branch>。删除会影响所有协作者，且通常不可恢复；本地同名分支不受影响。'}
           validate={(v) => (!v ? '请输入分支名' : /\s/.test(v) ? '分支名不能包含空白字符' : v === 'HEAD' ? '不能用 HEAD 作为要删除的分支名' : null)}
           onSubmit={async (v) => {
             try {
@@ -342,7 +327,6 @@ export default function RemotesView({ repo, info, revision, refresh }: ViewProps
 
 function RemoteEditModal(props: {
   title: string;
-  hint?: string;
   submitLabel: string;
   initialName: string;
   initialUrl: string;
@@ -351,7 +335,7 @@ function RemoteEditModal(props: {
   onSubmit: (name: string, url: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const { title, hint, submitLabel, initialName, initialUrl, allowNameEdit = true, allowEmptyUrl, onSubmit, onClose } = props;
+  const { title, submitLabel, initialName, initialUrl, allowNameEdit = true, allowEmptyUrl, onSubmit, onClose } = props;
   const [name, setName] = useState(initialName);
   const [url, setUrl] = useState(initialUrl);
   const [busy, setBusy] = useState(false);
@@ -385,7 +369,6 @@ function RemoteEditModal(props: {
         <div className="field">
           <label className="field__label" htmlFor="remote-url">远端地址（URL）</label>
           <input id="remote-url" className={'input input--mono' + (allowNameEdit ? '' : '')} autoFocus={!allowNameEdit} placeholder="https://github.com/user/repo.git 或本地裸仓库路径" value={url} onChange={(e) => { setUrl(e.target.value); setError(null); }} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} disabled={busy} />
-          {hint && <div className="field__hint">{hint}</div>}
         </div>
         {error && <div className="warn-box warn-box--red" style={{ fontSize: 12 }}>{error}</div>}
       </div>
@@ -433,7 +416,6 @@ function PullModal(props: { remotes: RemoteInfo[]; defaultRemote: string; initia
           </div>
         </div>
         <label className="check"><input type="checkbox" checked={autostash} onChange={(e) => setAutostash(e.target.checked)} disabled={busy} /> 拉取前自动储藏未提交的更改（--autostash），完成后恢复</label>
-        <div className="field__hint">将执行 git pull {mode === 'ff-only' ? '--ff-only' : mode === 'merge' ? '--no-rebase' : '--rebase'}{autostash ? ' --autostash' : ''} {remote}{branch.trim() ? ' ' + branch.trim() : ''}</div>
       </div>
     </Modal>
   );
@@ -477,7 +459,6 @@ function PushModal(props: { remotes: RemoteInfo[]; defaultRemote: string; initia
         <Collapse open={forceWithLease}>
           {forceWithLease && <div className="warn-box warn-box--red"><AlertTriangle size={14} /><span>强制推送会重写远端历史；请确认没有其他人基于旧提交工作。</span></div>}
         </Collapse>
-        <div className="field__hint">将执行 git push {setUpstream ? '-u ' : ''}{forceWithLease ? '--force-with-lease ' : ''}{tags ? '--tags ' : ''}{remote} {branch.trim() || 'HEAD'}（删除远端分支请到对应远端的「更多」菜单）</div>
       </div>
     </Modal>
   );

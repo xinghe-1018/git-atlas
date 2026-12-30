@@ -12,7 +12,7 @@ import { PromptModal } from '../components/PromptModal';
 import { Modal } from '../components/Modal';
 import { Menu } from '../components/Menu';
 import { Collapse, EmptyState, Spinner } from '../components/ui';
-import { relTime, fmtDate, copyText } from '../lib/format';
+import { relTime, copyText } from '../lib/format';
 
 export default function BranchesView({ repo, info, revision, refresh }: ViewProps) {
   const toast = useToast();
@@ -153,7 +153,6 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           {info.upstream && <span className="badge badge--muted">上游 {info.upstream}</span>}
           {info.ahead > 0 && <span key={'ahead-' + info.ahead} className="badge badge--blue num-pop"><ArrowUp size={10} /> {info.ahead} 领先</span>}
           {info.behind > 0 && <span key={'behind-' + info.behind} className="badge badge--amber num-pop"><ArrowDown size={10} /> {info.behind} 落后</span>}
-          <span className="muted small">点击其他分支的「检出」即可切换工作区。</span>
         </div>
       )}
 
@@ -162,8 +161,7 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           <div className="center-load"><Spinner /> 读取分支…</div>
         ) : filtered.length === 0 ? (
           <EmptyState icon={tab === 'local' ? <GitBranch size={22} /> : <Globe size={22} />}
-            title={q ? '没有匹配的分支' : tab === 'local' ? '还没有本地分支' : '没有远程分支'}
-            desc={q ? '换个关键词试试。' : tab === 'local' ? '创建你的第一个分支，或初始化提交后 Git 会自动生成默认分支。' : '先添加一个远端并执行 fetch，远程分支就会显示在这里。'} />
+            title={q ? '没有匹配的分支' : tab === 'local' ? '还没有本地分支' : '没有远程分支'} />
         ) : (
           <div key={tab} className="panel-enter">
             {filtered.map((b) => {
@@ -274,7 +272,6 @@ export default function BranchesView({ repo, info, revision, refresh }: ViewProp
           label="新的分支名称"
           initial={renameTarget.name}
           confirmLabel="重命名"
-          hint={renameTarget.current ? '当前位于该分支，重命名会同步更新 HEAD。' : '其他开发者若已跟踪旧分支名，需要自行更新。'}
           validate={(v) => (!v ? '名称不能为空' : /\s/.test(v) ? '名称不能包含空白字符' : v === renameTarget.name ? '新名称与旧名称相同' : null)}
           onSubmit={rename}
           onClose={() => setRenameTarget(null)}
@@ -332,7 +329,6 @@ function CreateBranchModal(props: {
             {local.filter((b) => b.name !== current).map((b) => <option key={'l:' + b.name} value={b.name}>本地分支 · {b.name} ({b.shortSha})</option>)}
             {remote.map((b) => <option key={'r:' + b.name} value={b.name}>远程分支 · {b.name} ({b.shortSha})</option>)}
           </select>
-          <div className="field__hint">新分支将从所选提交开始。选择远程分支时会自动建立跟踪关系。</div>
         </div>
         <label className="check">
           <input type="checkbox" checked={checkoutNow} onChange={(e) => setCheckoutNow(e.target.checked)} disabled={busy} />

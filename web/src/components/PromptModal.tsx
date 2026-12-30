@@ -9,7 +9,6 @@ export interface PromptModalProps {
   initial?: string;
   confirmLabel?: string;
   danger?: boolean;
-  hint?: ReactNode;
   multiline?: boolean;
   extra?: ReactNode;
   validate?: (v: string) => string | null;
@@ -18,7 +17,7 @@ export interface PromptModalProps {
 }
 
 export function PromptModal(props: PromptModalProps) {
-  const { title, label, placeholder, initial = '', confirmLabel = '确定', danger, hint, multiline, extra, validate, onSubmit, onClose } = props;
+  const { title, label, placeholder, initial = '', confirmLabel = '确定', danger, multiline, extra, validate, onSubmit, onClose } = props;
   const [value, setValue] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +62,6 @@ export function PromptModal(props: PromptModalProps) {
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submit(); } }} />
         )}
         {extra}
-        {hint && <div className="field__hint">{hint}</div>}
         {error && <div className="warn-box warn-box--red" style={{ fontSize: 12 }}>{error}</div>}
       </div>
     </Modal>

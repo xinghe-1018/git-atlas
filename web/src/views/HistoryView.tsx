@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag, History as HistoryIcon,
-  RefreshCw, X, Copy, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
+  GitCommitHorizontal, Search, ChevronDown, RotateCcw, Undo2, GitBranch, Tag,
+  RefreshCw, X, FileText, GitCommit, AlertTriangle, Layers, ListTree, Eye,
 } from 'lucide-react';
-import type { CommitDetail, CommitFile, CommitSummary, LogResult, BlameLine } from '@shared/types';
+import type { CommitDetail, CommitFile, LogResult, BlameLine } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
 import type { ViewProps } from '../view-types';
-import { layoutGraph, laneColor, type GraphRow } from '../lib/graph';
+import { layoutGraph } from '../lib/graph';
 import { GraphCell, GRAPH_ROW_H } from '../components/CommitGraph';
 import { DiffView } from '../components/DiffView';
 import { PromptModal } from '../components/PromptModal';
@@ -15,7 +15,7 @@ import { Menu } from '../components/Menu';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/Confirm';
 import { Collapse, RefPill, CopyButton, StatAddDel, Spinner, EmptyState } from '../components/ui';
-import { relTime, fmtDate, fmtClock, fileBase, fileDir, statusLabel } from '../lib/format';
+import { relTime, fmtDate, fmtClock, fileBase, fileDir } from '../lib/format';
 
 const PAGE = 60;
 
@@ -274,8 +274,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
           {loading && commits.length === 0 ? (
             <div className="center-load"><Spinner /> 读取提交历史…</div>
           ) : commits.length === 0 ? (
-            <EmptyState icon={<GitCommitHorizontal size={22} />} title="没有符合条件的提交"
-              desc={info.isEmpty ? '这个仓库还没有任何提交。切到「工作台」创建第一个提交吧。' : '换个筛选条件再试试，或点击「清空」。'} />
+            <EmptyState icon={<GitCommitHorizontal size={22} />} title="没有符合条件的提交" />
           ) : (
             <div className="hist-graph">
               {commits.map((c, i) => {
@@ -327,7 +326,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
 
       <section className="hist-detail card">
         {!selectedSha ? (
-          <EmptyState icon={<GitCommit size={22} />} title="选择一个提交" desc="点击左侧任意提交，查看变更文件、完整差异、逐行追溯，或对它执行重置、还原、挑选等操作。" />
+          <EmptyState icon={<GitCommit size={22} />} title="选择一个提交" />
         ) : detailLoading || !detail ? (
           <div className="center-load"><Spinner /> 读取提交详情…</div>
         ) : (
@@ -376,7 +375,7 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
               {tab === 'files' && (
                 <div key="files" className="panel-enter">
                   {detail.files.length === 0 ? (
-                    <EmptyState icon={<FileText size={20} />} title="没有文件变更" desc="这是一个空提交（例如合并提交或使用了 --allow-empty）。" />
+                    <EmptyState icon={<FileText size={20} />} title="没有文件变更" />
                   ) : (
                     <div className="file-list">
                       {detail.files.map((f) => (
@@ -410,8 +409,8 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
                     <button type="button" className="btn btn--sm btn--primary" onClick={() => void doBlame()} disabled={blameLoading || !blamePath.trim()}>{blameLoading ? <Spinner size={12} /> : <Eye size={13} />} 追溯</button>
                   </div>
                   {blameLoading ? <div className="center-load"><Spinner /> 正在逐行追溯…</div>
-                    : !blame ? <div className="tool-note">输入文件路径并点击「追溯」，查看该提交状态下的每一行由哪个提交、哪位作者引入（git blame）。</div>
-                      : blame.length === 0 ? <div className="tool-note">该文件在此提交中为空，没有可追溯的行。</div>
+                    : !blame ? null
+                      : blame.length === 0 ? <div className="diff-empty">该文件在此提交中为空，没有可追溯的行。</div>
                         : (
                           <div className="blame">
                             {blame.map((l) => (
@@ -438,7 +437,6 @@ export default function HistoryView({ repo, info, revision, refresh }: ViewProps
           label="分支名称"
           placeholder="例如 feature/login"
           confirmLabel="创建分支"
-          hint="新分支将指向该提交；不会自动切换过去。"
           validate={(v) => (!v ? '名称不能为空' : /\s/.test(v) ? '名称不能包含空白字符' : null)}
           onSubmit={submitPrompt}
           onClose={() => setPrompt(null)}
@@ -491,7 +489,6 @@ function TagCommitModal({ sha, onClose, onCreate }: { sha: string; onClose: () =
         <div className="field">
           <label className="field__label" htmlFor="hist-tag-message">标签说明（可选）</label>
           <textarea id="hist-tag-message" className="textarea" rows={3} placeholder="留空 = 轻量标签；填写后 = 附注标签（git tag -a -m）" value={message} onChange={(e) => { setMessage(e.target.value); setError(null); }} disabled={busy} />
-          <div className="field__hint">{annotated ? '将创建附注标签：记录说明、打标签者与日期，适合正式发布。' : '将创建轻量标签：仅指向该提交的引用。'}</div>
         </div>
         {error && <div className="warn-box warn-box--red" style={{ fontSize: 12 }}>{error}</div>}
       </div>

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, FileText, GitCommitHorizontal, GitBranch,
-  Minus, Plus, RefreshCw, RotateCcw, Trash2, ArrowUp, ArrowDown, ChevronRight, XCircle,
+  Minus, Plus, RefreshCw, Trash2, ArrowUp, ArrowDown, ChevronRight,
 } from 'lucide-react';
 import type { FileStatus, DiffResult } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -158,13 +158,6 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
     }
   };
 
-  const stagedCount = groups.staged.length;
-  const commitHint = amend
-    ? (stagedCount > 0 ? '将修订上次提交（含 ' + stagedCount + ' 个暂存文件）' : '将用新说明重写上次提交')
-    : stagedCount > 0
-      ? '将提交 ' + stagedCount + ' 个暂存文件'
-      : allowEmpty ? '将创建一个空提交' : '暂存一些改动后提交';
-
   const canWorkspaceTab = !!selectedFile && (selectedFile.unstaged || selectedFile.untracked || selectedFile.conflicted);
   const canStagedTab = !!selectedFile && selectedFile.staged && !selectedFile.conflicted;
 
@@ -200,7 +193,7 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
             <div className="wt-empty">
               <div className="wt-empty__icon"><CheckCircle2 size={22} /></div>
               <div style={{ color: 'var(--text)', fontWeight: 600, marginBottom: 4 }}>工作区干净</div>
-              <div>没有未提交的更改。可以切换到「提交历史」或「分支」继续探索。</div>
+              <div>没有未提交的更改。</div>
             </div>
           ) : (
             <>
@@ -298,7 +291,6 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
             </div>
           </Collapse>
           <div className="wt-commit__foot">
-            <span className="wt-commit__hint">{commitHint}</span>
             <button className="btn btn--primary" onClick={() => void doCommit()} disabled={!message.trim() || committing || !info.user.name}>
               {committing ? <Spinner size={13} /> : <GitCommitHorizontal size={14} />}
               {amend ? '修订提交' : '提交'}
@@ -334,8 +326,7 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
         )}
         <div className={'wt-main__body' + (diffLoading && diff ? ' is-refreshing' : '')}>
           {!selectedFile ? (
-            <EmptyState icon={<FileText size={22} />} title={files.length === 0 ? '没有待审阅的改动' : '选择一个文件查看差异'}
-              desc={files.length === 0 ? '所有更改都已提交，或者工作区本身就是干净的。' : '从左侧选择任意文件，即可查看逐行差异，并决定暂存哪一部分。'} />
+            <EmptyState icon={<FileText size={22} />} title={files.length === 0 ? '没有待审阅的改动' : '选择一个文件查看差异'} />
           ) : diffLoading && !diff ? (
             <div className="center-load"><Spinner /> 正在计算差异…</div>
           ) : selectedFile.conflicted ? (
@@ -368,7 +359,6 @@ export default function WorkingView({ repo, info, status, revision, refresh, nav
                 binary={diff.binary}
                 staged={diffStaged}
                 hunkBusy={hunkBusy}
-                extraNote={diff.untracked ? '这是未跟踪文件：暂存后 Git 才会开始追踪它。' : undefined}
                 onStageHunk={diffStaged ? handleStageHunk : handleStageHunk}
               />
             </>

@@ -110,7 +110,6 @@ export function RepoModal({ mode: initialMode, onClose, onDone }: {
             </div>
           </div>
           <FsBrowser fs={fs} loading={fsLoading} onEnter={(p) => void browse(p)} onUp={() => { if (fs?.parent) void browse(fs.parent); }} onPick={(p) => setDirInput(p)} />
-          <div className="tool-note">进入包含 .git 的目录后点击「打开仓库」；也可以直接在上方输入路径。带 <GitBranch size={11} /> 标记的目录本身是一个 Git 仓库。</div>
         </div>
       )}
 
@@ -129,7 +128,6 @@ export function RepoModal({ mode: initialMode, onClose, onDone }: {
             <input id="init-branch" className="input input--sm mono" value={initBranch} onChange={(e) => setInitBranch(e.target.value)} placeholder="留空则使用 Git 默认（如 main / master）" disabled={busy} />
           </div>
           <FsBrowser fs={fs} loading={fsLoading} onEnter={(p) => void browse(p)} onUp={() => { if (fs?.parent) void browse(fs.parent); }} onPick={(p) => setDirInput(p)} />
-          <div className="tool-note">将执行 git init：在目标目录创建 .git 仓库。不会自动提交或添加远程；初始化后可在「工作台」进行首次提交。</div>
         </div>
       )}
 

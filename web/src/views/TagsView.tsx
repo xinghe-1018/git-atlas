@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Tag, Plus, RefreshCw, Search, Upload, Trash2, MoreHorizontal, Copy as CopyIcon, CheckCircle2, AlertTriangle, Cloud,
+  Tag, Plus, RefreshCw, Search, Upload, Trash2, MoreHorizontal, Copy as CopyIcon, AlertTriangle, Cloud,
 } from 'lucide-react';
 import type { RemoteInfo, TagInfo } from '@shared/types';
 import { api, errorText, errorDetail } from '../api';
@@ -126,8 +126,7 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
         {loading && !tags ? (
           <div className="center-load"><Spinner /> 读取标签…</div>
         ) : filtered.length === 0 ? (
-          <EmptyState icon={<Tag size={22} />} title={q ? '没有匹配的标签' : '还没有标签'}
-            desc={q ? '换个关键词试试。' : '标签通常用来标记发布版本（如 v1.0.0）。轻量标签只是引用，附注标签则带有说明、作者与日期。'}>
+          <EmptyState icon={<Tag size={22} />} title={q ? '没有匹配的标签' : '还没有标签'}>
             {!q && <button type="button" className="btn btn--primary" onClick={() => setCreateOpen(true)}><Plus size={14} /> 新建标签</button>}
           </EmptyState>
         ) : (
@@ -201,7 +200,6 @@ export default function TagsView({ repo, info, revision, refresh }: ViewProps) {
               将执行 <code className="mono">git push {pushRemote} {pushTarget === 'all' ? '--tags' : 'refs/tags/' + pushTarget.name}</code>
               {pushTarget === 'all' && <span>（推送本地全部标签）</span>}
             </div>
-            <div className="field__hint">推送标签不会推送提交；如果远端缺少标签指向的提交，部分服务端可能拒绝。建议先推送分支。</div>
           </div>
         </Modal>
       )}
@@ -217,7 +215,6 @@ function CreateTagModal(props: { defaultTarget: string; isAnnotatedPossible: boo
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const isAnnotated = message.trim().length > 0;
 
   const submit = async () => {
     const n = name.trim();
@@ -251,12 +248,8 @@ function CreateTagModal(props: { defaultTarget: string; isAnnotatedPossible: boo
         <div className="field">
           <label className="field__label" htmlFor="new-tag-message">标签说明（可选）</label>
           <textarea id="new-tag-message" className="textarea" rows={3} placeholder="留空 = 轻量标签；填写后 = 附注标签（git tag -a -m）" value={message} onChange={(e) => setMessage(e.target.value)} disabled={busy} />
-          <div className="field__hint">
-            {isAnnotated ? <><CheckCircle2 size={12} color="var(--green)" /> 将创建附注标签：记录说明、打标签者与日期，适合正式发布。</> : '将创建轻量标签：仅指向某个提交的引用，不包含额外信息。'}
-          </div>
         </div>
         <label className="check"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} disabled={busy} /> 如果同名标签已存在则覆盖（-f）</label>
-        {isAnnotated && <div className="field__hint">提示：为附注标签签名（-s / -u）需要 GPG 配置，当前界面未提供。</div>}
         {error && <div className="warn-box warn-box--red" style={{ fontSize: 12 }}>{error}</div>}
       </div>
     </Modal>

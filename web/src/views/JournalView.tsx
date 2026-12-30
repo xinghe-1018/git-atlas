@@ -112,10 +112,9 @@ export default function JournalView({ repo, revision }: ViewProps) {
         {loading && entries === null ? (
           <div className="center-load"><Spinner /> 读取操作日志…</div>
         ) : list.length === 0 ? (
-          <EmptyState icon={<Terminal size={22} />} title="还没有操作日志"
-            desc="在 GitAtlas 中执行刷新、提交、分支、合并、推送等操作后，对应的 Git 命令会自动记录在这里。" />
+          <EmptyState icon={<Terminal size={22} />} title="还没有操作日志" />
         ) : filtered.length === 0 ? (
-          <EmptyState icon={<Search size={22} />} title="没有匹配的日志" desc="换一个关键词，或取消「仅写操作」筛选。完整输出可在展开条目后查看。" />
+          <EmptyState icon={<Search size={22} />} title="没有匹配的日志" />
         ) : (
           <div className="journal panel-enter">
             {filtered.map((e) => {
@@ -182,9 +181,6 @@ export default function JournalView({ repo, revision }: ViewProps) {
             })}
           </div>
         )}
-        <div className="tool-note" style={{ margin: '0 14px 14px' }}>
-          <AlertTriangle size={12} /> 日志显示的是 GitAtlas 进程内执行的命令记录（并非 shell 历史）。列表只加载摘要输出，展开条目时才读取完整输出；清空日志不会撤销任何已经发生的 Git 操作。命令可能包含提交信息等文本，分享截图前请注意隐私。
-        </div>
       </div>
     </div>
   );

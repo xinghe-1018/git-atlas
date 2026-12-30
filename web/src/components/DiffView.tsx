@@ -89,12 +89,11 @@ export function DiffView(props: {
   staged?: boolean;
   onStageHunk?: (hunkIndex: number) => void;
   hunkBusy?: number | null;
-  extraNote?: string;
   sign?: boolean;
   stageLabel?: string;
   unstageLabel?: string;
 }) {
-  const { unified, binary, staged = false, onStageHunk, hunkBusy = null, extraNote } = props;
+  const { unified, binary, staged = false, onStageHunk, hunkBusy = null } = props;
   const parsed = useMemo(() => parseUnified(unified || ''), [unified]);
 
   if (binary) {
@@ -106,7 +105,6 @@ export function DiffView(props: {
 
   return (
     <div className="diff">
-      {extraNote && <div className="diff-truncated-note">{extraNote}</div>}
       {parsed.meta.length > 0 && (
         <div className="diff-meta">
           {parsed.meta.map((l, i) => <span key={i}>{l}</span>)}

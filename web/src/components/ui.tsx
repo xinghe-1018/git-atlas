@@ -8,12 +8,11 @@ export function Spinner({ size = 16 }: { size?: number }) {
   return <span className="spinner" style={{ width: size, height: size }} />;
 }
 
-export function EmptyState(props: { icon?: ReactNode; title: string; desc?: ReactNode; children?: ReactNode }) {
+export function EmptyState(props: { icon?: ReactNode; title: string; children?: ReactNode }) {
   return (
     <div className="empty">
       {props.icon && <div className="empty__icon">{props.icon}</div>}
       <div className="empty__title">{props.title}</div>
-      {props.desc && <div className="empty__desc">{props.desc}</div>}
       {props.children && <div className="empty__actions">{props.children}</div>}
     </div>
   );
