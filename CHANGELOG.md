@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-31
+
+### Fixed
+- 项目数据 npm 下载量：没有根 `package.json` 的仓库（如 Obsidian 插件读取 `manifest.json` 的 `id`）也会识别 npm 包，并用 npm registry 的 `repository` 字段与本地 git 远端核对归属；刚发布、下载统计尚未生成的包保留卡片并显示“npm 尚未生成下载统计。”。
+
+## [1.0.0] - 2026-12-30
+
 ### Added
 - npm 包与命令行入口：`npx @xinghe-1018/git-atlas`（或全局安装后运行 `git-atlas`）即可启动本地工作台并自动打开浏览器；支持 `--port` / `--no-open` / `--help` / `--version`，包内包含构建后的前端与后端源码，依赖系统 `git`。
 - 动作注册表与统一写内核：`shared/actions.ts` 定义 47+ 动作元数据（id / 区域 / 风险 / 是否可撤销 / 参数），`POST /api/actions/:id` 经 `runAction` 统一加锁执行，旧 POST 写路由委托同一实现；支持 `expectedHead` / `expectedBranch` / `expectedVersion` 前置校验（不匹配 409 `STALE_STATE`）与 `clientRequestId` 幂等回放；`GET /api/actions` 供命令面板使用。
