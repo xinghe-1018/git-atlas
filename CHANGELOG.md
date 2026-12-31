@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-31
+
 ### Fixed
 - 项目数据 npm 识别加固：无根 `package.json` 的仓库并行探测最多 4 个候选包名（单个 5 秒超时），npm 查询与 GitHub 数据并行，避免慢 registry 拖慢整个页面；包未发布且 registry 失败时静默不展示 npm 卡片，不再误报接口错误；GitLab 多级子组保留完整路径避免同名仓库碰撞，SSH 别名不再把 `github.com.evil.com` 误认成 `github.com`。
 - `/api/health` 的版本号改为读取 `package.json`，与 CLI `--version` 及 npm 包版本保持一致（此前硬编码 1.0.0）。

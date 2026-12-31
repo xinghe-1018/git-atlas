@@ -1,6 +1,6 @@
 {
   "name": "@xinghe-1018/git-atlas",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "GitAtlas — 可视化的 Git 工作台：把绝大多数 git 操作变成可看、可点、可追溯的流程",
   "bin": {
     "git-atlas": "bin/git-atlas.mjs"
