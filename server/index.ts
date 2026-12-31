@@ -19,6 +19,16 @@ const ROOT = path.resolve(__dirname, '..');
 const WEB_DIST = path.join(ROOT, 'dist', 'web');
 const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
+function readPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+const VERSION = readPackageVersion();
 
 const app = express();
 app.disable('x-powered-by');
@@ -113,7 +123,7 @@ app.use((req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'git-atlas', version: '1.0.0', hasWeb: fs.existsSync(path.join(WEB_DIST, 'index.html')) });
+  res.json({ ok: true, name: 'git-atlas', version: VERSION, hasWeb: fs.existsSync(path.join(WEB_DIST, 'index.html')) });
 });
 app.get('/api/cache/stats', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');

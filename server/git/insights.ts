@@ -565,6 +565,8 @@ async function fetchGithubInsights(fullName: string, token: string | null, local
 const DEFAULT_NPM_API = 'https://api.npmjs.org';
 const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 const NPM_REQUEST_TIMEOUT_MS = 10_000;
+const NPM_REGISTRY_PROBE_TIMEOUT_MS = 5_000;
+const MAX_NPM_FALLBACK_CANDIDATES = 4;
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 const NPM_UNAVAILABLE = 'npm 下载量暂时取不到。';
 
@@ -651,15 +653,21 @@ export function npmRepoIdentity(url: string | null | undefined): string | null {
   let host = parsed.hostname.toLowerCase().replace(/^www\./, '');
   // SSH 配置里常见 github.com-work 这类别名，归一成真实托管域名后再比较。
   for (const known of ['github.com', 'gitlab.com', 'bitbucket.org']) {
-    if (host === known || host.startsWith(`${known}-`) || host.startsWith(`${known}.`)) { host = known; break; }
+    const alias = host.startsWith(`${known}-`) || host.startsWith(`${known}.`) ? host.slice(known.length + 1) : null;
+    // 只接受不带点的别名（github.com-work / github.com.work），避免把 github.com.evil.com 误认成 github.com。
+    if (host === known || (alias !== null && alias !== '' && !alias.includes('.'))) { host = known; break; }
   }
   const parts = parsed.pathname.split('/').filter(Boolean).map((part) => {
     try { return decodeURIComponent(part); } catch { return part; }
   });
   if (parts.length < 2) return null;
-  const repo = parts[parts.length - 1].replace(/\.git$/i, '').toLowerCase();
-  const owner = parts[parts.length - 2].toLowerCase();
-  if (!host || !owner || !repo) return null;
+  const normalizedParts = parts.map((part) => part.toLowerCase());
+  normalizedParts[normalizedParts.length - 1] = normalizedParts[normalizedParts.length - 1].replace(/\.git$/i, '');
+  if (!host || normalizedParts.some((part) => !part)) return null;
+  // GitLab 支持多级子组（group/sub/repo），保留完整路径，避免不同子组下的同名仓库被当成同一个。
+  if (host === 'gitlab.com') return `${host}/${normalizedParts.join('/')}`;
+  const repo = normalizedParts[normalizedParts.length - 1];
+  const owner = normalizedParts[normalizedParts.length - 2];
   return `${host}/${owner}/${repo}`;
 }
 
@@ -686,13 +694,13 @@ export function parseNpmRegistryLatest(raw: unknown): NpmRegistryLatest | null {
   return { name, version, repositoryUrl };
 }
 
-async function fetchNpmRegistryLatest(name: string): Promise<{ kind: 'ok'; info: NpmRegistryLatest } | { kind: 'missing' } | { kind: 'error' }> {
+async function fetchNpmRegistryLatest(name: string, timeoutMs = NPM_REQUEST_TIMEOUT_MS): Promise<{ kind: 'ok'; info: NpmRegistryLatest } | { kind: 'missing' } | { kind: 'error' }> {
   let res: Response;
   try {
     res = await fetch(`${npmRegistryBase()}/${encodeURIComponent(name)}/latest`, {
       method: 'GET',
       headers: { Accept: 'application/json', 'User-Agent': 'git-atlas' },
-      signal: AbortSignal.timeout(NPM_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return { kind: 'error' };
@@ -735,30 +743,46 @@ async function resolveFallbackNpmManifest(
     if (id) localIds.add(id);
   }
   if (localIds.size === 0) return null;
-  const candidates = new Map<string, string | null>();
-  const addCandidate = (name: string | null | undefined, version: string | null = null) => {
+  // 强候选（manifest id、远端仓库名）先并行探测；本地目录名只是弱候选，强候选全部落空且 registry 可达时才查，
+  // 避免每次识别都额外把本地目录名发往 registry，也避免明明已命中却多打请求。
+  const strong = new Map<string, string | null>();
+  const weak = new Map<string, string | null>();
+  const addCandidate = (target: Map<string, string | null>, name: string | null | undefined, version: string | null = null) => {
     const clean = typeof name === 'string' ? name.trim() : '';
     if (!clean || clean.length > 214 || !NPM_NAME_RE.test(clean)) return;
     // npm 包名只能用小写；目录名或 manifest id 可能带大写，按小写查询。
     const key = clean.toLowerCase();
-    if (!candidates.has(key)) candidates.set(key, version);
+    if (!strong.has(key) && !target.has(key)) target.set(key, version);
   };
   const manifest = parseManifestId(await readHeadText(repo, 'manifest.json'));
-  if (manifest) addCandidate(manifest.name, manifest.version);
-  addCandidate(info.name, null);
+  if (manifest) addCandidate(strong, manifest.name, manifest.version);
   for (const remote of remotes) {
     const id = npmRepoIdentity(remote.url);
-    if (id) addCandidate(id.split('/').pop() ?? null, null);
+    if (id) addCandidate(strong, id.split('/').pop() ?? null, null);
   }
-  for (const [key, versionHint] of candidates) {
-    const reg = await fetchNpmRegistryLatest(key);
-    if (reg.kind !== 'ok') continue;
-    if (reg.info.name.toLowerCase() !== key) continue;
-    const repoId = npmRepoIdentity(reg.info.repositoryUrl);
-    if (!repoId || !localIds.has(repoId)) continue;
-    return { name: reg.info.name, version: reg.info.version || versionHint };
-  }
-  return null;
+  addCandidate(weak, info.name, null);
+  const probe = async (candidates: Map<string, string | null>): Promise<{ manifest: NpmManifest | null; reachable: boolean }> => {
+    // 候选名并行探测（上限 4 个、单次 5 秒），避免多远端/断网时依次等待把项目数据页拖到几十秒。
+    const probes = [...candidates.entries()].slice(0, MAX_NPM_FALLBACK_CANDIDATES);
+    let reachable = probes.length === 0;
+    const results = await Promise.all(probes.map(async ([key, versionHint]) => ({
+      key,
+      versionHint,
+      reg: await fetchNpmRegistryLatest(key, NPM_REGISTRY_PROBE_TIMEOUT_MS),
+    })));
+    for (const { key, versionHint, reg } of results) {
+      if (reg.kind !== 'error') reachable = true;
+      if (reg.kind !== 'ok') continue;
+      if (reg.info.name.toLowerCase() !== key) continue;
+      const repoId = npmRepoIdentity(reg.info.repositoryUrl);
+      if (!repoId || !localIds.has(repoId)) continue;
+      return { manifest: { name: reg.info.name, version: reg.info.version || versionHint }, reachable: true };
+    }
+    return { manifest: null, reachable };
+  };
+  const first = await probe(strong);
+  if (first.manifest || !first.reachable) return first.manifest;
+  return (await probe(weak)).manifest;
 }
 
 async function fetchNpmDownloads(manifest: NpmManifest, knownExists: boolean): Promise<{ npm: NpmInsights | null; error: string | null }> {
@@ -781,8 +805,8 @@ async function fetchNpmDownloads(manifest: NpmManifest, knownExists: boolean): P
     if (reg.kind === 'ok' && reg.info.name.toLowerCase() === manifest.name.toLowerCase()) {
       return { npm: { ...base, version: manifest.version || reg.info.version }, error: null };
     }
-    if (reg.kind === 'missing') return missingSinceNoData();
-    return reg.kind === 'error' ? { npm: base, error: NPM_UNAVAILABLE } : missingSinceNoData();
+    // registry 也失败时无法证实这个包存在（常见于没发布过的项目），不展示未经证实的 npm 卡片和报错。
+    return missingSinceNoData();
   }
   if (!res.ok) return { npm: base, error: NPM_UNAVAILABLE };
   let raw: unknown;
@@ -828,34 +852,35 @@ async function buildInsights(repoPath: string): Promise<RepoInsights> {
   const info = await repoInfo(repoPath);
   const remotesTask = remoteUrls(repoPath);
   const npmTask = fetchNpmInsights(repoPath, info, remotesTask).catch(() => ({ npm: null, error: null as string | null }));
-  const [local, remotes, npmResult] = await Promise.all([computeLocalInsights(repoPath, info), remotesTask, npmTask]);
+  const [local, remotes] = await Promise.all([computeLocalInsights(repoPath, info), remotesTask]);
   const ghRemote = pickGithubRemote(remotes);
-  let github: GithubInsights | null = null;
-  let githubError: string | null = null;
+  const githubTask = ghRemote
+    ? (async () => {
+      try {
+        const auth = readGithubAuth();
+        const res = await fetchGithubInsights(ghRemote.fullName, auth?.token ?? null, local.weeks);
+        return { github: res.github, githubError: res.error, warnings: res.warnings };
+      } catch (err) {
+        return { github: null as GithubInsights | null, githubError: friendlyGithubError(err), warnings: [] as string[] };
+      }
+    })()
+    : Promise.resolve({ github: null as GithubInsights | null, githubError: null as string | null, warnings: [] as string[] });
+  // npm 探测与 GitHub 接口并行：npm registry 慢或被墙时不再额外叠加到 GitHub 数据的等待时间上。
+  const [npmResult, ghResult] = await Promise.all([npmTask, githubTask]);
   const warnings: string[] = [];
   if (npmResult.error) warnings.push(npmResult.error);
-  if (ghRemote) {
-    try {
-      const auth = readGithubAuth();
-      const res = await fetchGithubInsights(ghRemote.fullName, auth?.token ?? null, local.weeks);
-      github = res.github;
-      githubError = res.error;
-      warnings.push(...res.warnings);
-    } catch (err) {
-      githubError = friendlyGithubError(err);
-    }
-  }
+  warnings.push(...ghResult.warnings);
   return {
     repo: repoPath,
     name: info.name,
     branch: info.branch,
     headSha: info.headSha,
     githubFullName: ghRemote?.fullName ?? null,
-    github,
+    github: ghResult.github,
     local,
     npm: npmResult.npm,
     npmError: npmResult.error,
-    githubError,
+    githubError: ghResult.githubError,
     warnings,
     fetchedAt: new Date().toISOString(),
     cached: false,

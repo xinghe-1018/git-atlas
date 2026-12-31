@@ -26,7 +26,7 @@ const apiState = {
   repoCalls: 0, openIssuesCalls: 0, activeApi: 0, maxActiveApi: 0,
 };
 const npmState = { calls: 0, fail: false, missing: false, missingNames: new Set<string>(), days: 30, lastPackage: '' };
-const registryState = { calls: 0, packages: new Map<string, { version?: string; repository?: string | { url?: string } }>() };
+const registryState = { calls: 0, fail: false, packages: new Map<string, { version?: string; repository?: string | { url?: string } }>() };
 
 after(() => {
   apiServer?.close();
@@ -84,12 +84,16 @@ function addManifestJson(dir: string, manifest: Record<string, unknown>): void {
 async function startMockApi(): Promise<void> {
   const app = express();
   app.use((_req, res, next) => {
-    apiState.activeApi += 1;
-    apiState.maxActiveApi = Math.max(apiState.maxActiveApi, apiState.activeApi);
-    let released = false;
-    const release = () => { if (!released) { released = true; apiState.activeApi -= 1; } };
-    res.on('finish', release);
-    res.on('close', release);
+    // npm 探测与 GitHub 请求现在并行；这里的并发计数只衡量 GitHub API（/repos/*），不把 npm 请求算进去。
+    const tracked = !_req.path.startsWith('/downloads/') && !_req.path.startsWith('/registry/');
+    if (tracked) {
+      apiState.activeApi += 1;
+      apiState.maxActiveApi = Math.max(apiState.maxActiveApi, apiState.activeApi);
+      let released = false;
+      const release = () => { if (!released) { released = true; apiState.activeApi -= 1; } };
+      res.on('finish', release);
+      res.on('close', release);
+    }
     if (apiState.delayMs > 0) setTimeout(next, apiState.delayMs);
     else next();
   });
@@ -167,6 +171,7 @@ async function startMockApi(): Promise<void> {
   });
   app.get('/registry/:pkg/latest', (req, res) => {
     registryState.calls += 1;
+    if (registryState.fail) { res.status(500).json({ error: 'registry down' }); return; }
     const pkg = String(req.params.pkg ?? '').toLowerCase();
     const meta = registryState.packages.get(pkg);
     if (!meta) { res.status(404).json({ error: 'Not found' }); return; }
@@ -502,6 +507,23 @@ test('getRepoInsights：npm 接口失败时保留包信息并记录 npmError 与
   }
 });
 
+test('getRepoInsights：包未发布且 registry 也失败时不展示 npm 卡片和报错', async () => {
+  clearInsightsCache();
+  npmState.fail = false;
+  npmState.missing = false;
+  registryState.fail = true;
+  try {
+    const repo = makeRepo('');
+    addPackageJson(repo, { name: 'not-published-yet', version: '0.0.1' });
+    const data = await getRepoInsights(repo, { fresh: true });
+    assert.equal(data.npm, null);
+    assert.equal(data.npmError, null);
+    assert.equal(data.warnings.length, 0);
+  } finally {
+    registryState.fail = false;
+  }
+});
+
 test('parseNpmRegistryLatest 与 npmRepoIdentity 识别 registry 元数据和仓库归属', () => {
   const info = parseNpmRegistryLatest({ name: 'kb-workbench', version: '1.0.35', repository: { url: 'git+https://github.com/xinghe-1018/kb-workbench.git' } });
   assert.equal(info?.name, 'kb-workbench');
@@ -515,7 +537,12 @@ test('parseNpmRegistryLatest 与 npmRepoIdentity 识别 registry 元数据和仓
   assert.equal(npmRepoIdentity('git@github.com-new:Octo/Hello.git'), 'github.com/octo/hello');
   assert.equal(npmRepoIdentity('git+ssh://git@github.com/octo/hello.git'), 'github.com/octo/hello');
   assert.equal(npmRepoIdentity('github:octo/hello'), 'github.com/octo/hello');
-  assert.equal(npmRepoIdentity('https://gitlab.com/group/sub/proj.git'), 'gitlab.com/sub/proj');
+  assert.equal(npmRepoIdentity('https://gitlab.com/group/sub/proj.git'), 'gitlab.com/group/sub/proj');
+  // GitLab 多级子组保留完整路径，不同顶层分组下的同名仓库不能碰撞。
+  assert.notEqual(npmRepoIdentity('https://gitlab.com/group-a/sub/proj.git'), npmRepoIdentity('https://gitlab.com/group-b/sub/proj.git'));
+  assert.equal(npmRepoIdentity('git@github.com.work:Octo/Hello.git'), 'github.com/octo/hello');
+  // 带点的伪域名不能借前缀匹配伪装成 github.com。
+  assert.equal(npmRepoIdentity('git@github.com.evil.com:Octo/Hello.git'), 'github.com.evil.com/octo/hello');
   assert.equal(npmRepoIdentity(''), null);
   assert.equal(npmRepoIdentity('not a url'), null);
 });

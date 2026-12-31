@@ -119,6 +119,8 @@ test('server boundary: loopback Host, Origin/Sec-Fetch-Site, JSON-only writes, s
     // 正常请求 + 安全头
     const health = await httpReq(port, { path: '/api/health', headers: { Host: host } });
     assert.equal(health.status, 200);
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
+    assert.equal(JSON.parse(health.body).version, pkg.version);
     assert.equal(health.headers['x-content-type-options'], 'nosniff');
     assert.equal(health.headers['x-frame-options'], 'DENY');
     assert.equal(health.headers['referrer-policy'], 'no-referrer');
